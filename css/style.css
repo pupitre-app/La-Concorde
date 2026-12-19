@@ -120,7 +120,19 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.45; }
 .seance.plein { background: var(--navy); color: var(--cream); }
 .seance.plein .meta { color: var(--muted-dark); }
 .seance.plein .seance-date { color: var(--brass-light); }
-.seance.generale.plein { background: var(--navy-2); }
+.seance.generale.plein, .pastille.generale { background: #2E5E8C; }
+.seance.concert.plein, .pastille.concert { background: var(--navy); }
+.seance.ceremonie.plein, .pastille.ceremonie { background: #7A1F2B; }
+.seance.animation.plein, .pastille.animation { background: #8A6A1F; }
+.seance.sortie.plein { background: #3B4A60; }
+.seance.animation.plein .seance-date, .seance.animation.plein .meta, .seance.ceremonie.plein .meta, .seance.generale.plein .meta { color: rgba(255,255,255,.88); }
+.seance.animation.plein .statut.oui { background: var(--cream); color: var(--navy); }
+.pastille.repetition { background: var(--white); border: 1px solid rgba(15,27,45,.3); }
+.legende { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+.legende span { display: inline-flex; align-items: center; gap: 6px; }
+.pastille { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+.anniv { background: var(--brass); color: var(--navy); border-radius: var(--radius); padding: 14px 16px; font-size: 15px; line-height: 1.45; }
+.anniv .meta { color: var(--navy); }
 .seance.pas-pour-moi { opacity: .6; }
 .statut { flex: none; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px; }
 .statut.oui { background: var(--brass); color: var(--navy); }

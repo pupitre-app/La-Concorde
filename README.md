@@ -9,7 +9,8 @@ Appli web privée (installable sur le téléphone) pour les musiciens et bénév
   - l'harmonie est convoquée à chaque répétition ;
   - les instruments d'ordonnance s'y ajoutent quand la case « Instruments d'ordonnance attendus » est cochée (exercice de défilé, par exemple) ;
   - une générale ou une sortie convoque tout le monde ; une répétition de pupitre, les pupitres cochés.
-  La prochaine date qui le concerne s'affiche en haut de l'accueil.
+  La prochaine date qui le concerne s'affiche en haut de l'accueil. Code couleur : concerts, cérémonies patriotiques, animations et générales en couleurs pleines (avec légende), répétitions en teinte pâle.
+- **Anniversaires** : chaque musicien peut indiquer, s'il le souhaite, le jour et le mois (pas l'année) dans « Mon compte ». Le jour J, l'accueil affiche l'anniversaire à tous ; le bureau voit ceux des deux semaines à venir.
 - **Réponses aux dates** : sur chaque date où il est attendu, le musicien répond « Je viens », « Peut-être » ou « Absent ». Le bureau voit le bilan date par date : qui vient, qui hésite, qui est absent, qui n'a pas répondu, avec les pupitres.
 - **Pointage des présences** : la personne chargée du pointage ouvre la date, et touche les noms des présents (un clic par personne). L'appli calcule l'assiduité de chacun depuis le 1er septembre (présences / convocations).
 - **Matériel et prêts** : inventaire des instruments, tenues et autre matériel (n° de série, taille, état), prêt à un musicien en un clic, retour daté, historique conservé. Chaque musicien voit dans « Mon compte » ce qui lui est prêté.

@@ -140,6 +140,15 @@ create table if not exists public.medailles (
   unique (profil_id, code)
 );
 
+-- Types de dates : sorties détaillées (concert, cérémonie patriotique, animation) pour le code couleur.
+alter table public.seances drop constraint if exists seances_type_check;
+alter table public.seances add constraint seances_type_check
+  check (type in ('repetition', 'pupitre', 'generale', 'concert', 'ceremonie', 'animation', 'sortie'));
+
+-- Anniversaire : jour et mois seulement (pas l'année), renseigné librement par le musicien.
+alter table public.profils add column if not exists anniv_jour int check (anniv_jour between 1 and 31);
+alter table public.profils add column if not exists anniv_mois int check (anniv_mois between 1 and 12);
+
 -- ---------- Création automatique de la demande à la première connexion ----------
 
 create or replace function public.creer_profil()
@@ -200,6 +209,25 @@ end $$;
 drop trigger if exists proteger_droits on public.profils;
 create trigger proteger_droits before update on public.profils
   for each row execute function public.proteger_droits();
+
+-- Chaque musicien peut renseigner ou effacer son propre anniversaire (et rien d'autre).
+create or replace function public.definir_anniversaire(jour int, mois int)
+returns void language sql security definer set search_path = public as $$
+  update public.profils set anniv_jour = jour, anniv_mois = mois where id = auth.uid();
+$$;
+grant execute on function public.definir_anniversaire(int, int) to authenticated;
+
+-- Anniversaires des N prochains jours (prénom et nom, jour, mois), pour les musiciens validés seulement.
+create or replace function public.anniversaires(jours int default 0)
+returns table (nom text, jour int, mois int, dans int) language sql stable security definer set search_path = public as $$
+  with d as (select generate_series(0, greatest(0, least(jours, 31))) as n)
+  select p.nom, p.anniv_jour, p.anniv_mois, d.n
+  from public.profils p join d
+    on extract(day from current_date + d.n) = p.anniv_jour and extract(month from current_date + d.n) = p.anniv_mois
+  where p.statut = 'valide' and public.est_valide()
+  order by d.n, p.nom;
+$$;
+grant execute on function public.anniversaires(int) to authenticated;
 
 -- Appelée deux fois par jour par GitHub pour éviter la mise en pause du projet gratuit.
 create or replace function public.ping()

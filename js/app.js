@@ -230,6 +230,7 @@ function vueAccueil() {
     </div>
     <div class="sheet"><div class="sheet-inner">
       <div class="hello"><strong>Bonjour ${esc(prenom)}</strong><span class="chip">${esc(pupitres)}</span></div>
+      <div class="anniv" id="anniv" hidden></div>
       <a class="prochaine" id="prochaine" href="#/agenda" hidden></a>
       <nav class="tiles" aria-label="Menu">
         ${tuile('#/agenda', 'agenda', 'Agenda', 'Répétitions et sorties')}
@@ -246,6 +247,18 @@ function vueAccueil() {
   const img = new Image();
   img.onload = () => { const h = document.getElementById('hero'); if (h) h.style.backgroundImage = `url("${ASSO.photo}")`; };
   img.src = ASSO.photo;
+
+  // Anniversaires du jour.
+  sb.rpc('anniversaires', { jours: 0 }).then(({ data }) => {
+    const el = document.getElementById('anniv');
+    if (!el || !data?.length) return;
+    const moi = data.some((a) => a.nom === etat.profil.nom && a.jour === etat.profil.anniv_jour && a.mois === etat.profil.anniv_mois);
+    const autres = data.filter((a) => !(a.nom === etat.profil.nom && moi)).map((a) => a.nom);
+    el.innerHTML = moi
+      ? `Joyeux anniversaire, ${esc(prenom)} ! Toute La Concorde vous le souhaite.${autres.length ? `<br><span class="meta">C'est aussi l'anniversaire de ${esc(autres.join(', '))}.</span>` : ''}`
+      : `Aujourd'hui, c'est l'anniversaire de <strong>${esc(autres.join(', '))}</strong>. Pensez à le lui souhaiter !`;
+    el.hidden = false;
+  });
 
   // Prochaine date qui concerne ce musicien, mise en avant en haut de l'accueil.
   Promise.all([chargerSeances(), mesReponses()]).then(([liste, reponses]) => {
@@ -272,11 +285,17 @@ const TYPES = {
   repetition: 'Répétition',
   pupitre: 'Répétition de pupitre',
   generale: 'Générale',
-  sortie: 'Sortie',
+  concert: 'Concert',
+  ceremonie: 'Cérémonie patriotique',
+  animation: 'Animation',
+  sortie: 'Autre sortie',
 };
+// Les sorties et la générale convoquent tout le monde et ressortent en couleur pleine dans l'agenda.
+const POUR_TOUS = ['generale', 'concert', 'ceremonie', 'animation', 'sortie'];
 const FAMILLES = { harmonie: 'Harmonie', ordonnance: "Instruments d'ordonnance", les_deux: "Harmonie et instruments d'ordonnance" };
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
 const dateLongue = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const dateCourte = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR');
 const ajouterJours = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('sv-SE'); };
 const moisAnnee = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
@@ -284,14 +303,14 @@ const moisAnnee = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-
 // Qui est convoqué : l'harmonie à chaque répétition, les instruments d'ordonnance quand ils sont
 // ajoutés, tout le monde pour une générale ou une sortie, les pupitres cochés pour une répétition de pupitre.
 function convocation(s) {
-  if (s.type === 'generale' || s.type === 'sortie') return 'Tout le monde';
+  if (POUR_TOUS.includes(s.type)) return 'Tout le monde';
   if (s.type === 'pupitre') return `Pupitres : ${(s.pupitres || []).map(nomPupitre).join(', ') || 'à préciser'}`;
   return s.ordonnance ? "Harmonie + instruments d'ordonnance" : 'Harmonie';
 }
 
 function concerne(s, profil = etat.profil) {
   const famille = profil.famille || 'harmonie';
-  if (s.type === 'generale' || s.type === 'sortie') return true;
+  if (POUR_TOUS.includes(s.type)) return true;
   if (s.type === 'pupitre') return (s.pupitres || []).some((id) => (profil.pupitres || []).includes(id));
   if (famille === 'ordonnance') return !!s.ordonnance;
   return true;
@@ -312,7 +331,7 @@ function boutonsReponse(s, actuelle) {
 function carteSeance(s, { bureau = false, reponse = null, extra = '' } = {}) {
   const pourMoi = concerne(s);
   const morceaux = (s.morceaux || []).filter(Boolean);
-  const plein = s.type === 'sortie' || s.type === 'generale';
+  const plein = POUR_TOUS.includes(s.type);
   return `<div class="card seance ${esc(s.type)}${plein ? ' plein' : ''}${!pourMoi && !bureau ? ' pas-pour-moi' : ''}">
     <div class="row">
       <div class="row-main">
@@ -367,7 +386,8 @@ async function vueAgenda() {
     ? `<a class="btn btn-ghost" href="${esc(ASSO.agendaEmbed.replace('/embed?', '/r?'))}" target="_blank" rel="noopener">Ouvrir aussi le Google Agenda ${icone('externe', 14)}</a>`
     : '';
   const zone = app.querySelector('.content');
-  zone.innerHTML = (blocs ? '<p class="hint">Indiquez pour chaque date si vous venez : le bureau sait ainsi qui sera là.</p>' + blocs : '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
+  const legende = `<div class="legende" aria-label="Légende des couleurs">${['concert', 'ceremonie', 'animation', 'generale'].map((t) => `<span><i class="pastille ${t}"></i>${TYPES[t]}</span>`).join('')}<span><i class="pastille repetition"></i>Répétitions</span></div>`;
+  zone.innerHTML = (blocs ? legende + '<p class="hint">Indiquez pour chaque date si vous venez : le bureau sait ainsi qui sera là.</p>' + blocs : '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
   brancherReponses(zone);
 }
 
@@ -484,11 +504,33 @@ function vueCompte() {
     ${p.fonction ? `<div class="meta">${esc(p.fonction)}</div>` : ''}
     ${estBureau() ? '<div class="meta">Administrateur de l\'appli</div>' : (p.droits || []).length ? `<div class="meta">Droits : ${esc(p.droits.map((d) => DROITS[d]).join(', '))}</div>` : ''}
   </div>
+  <form class="card stack" id="mon-anniv">
+    <h3>Mon anniversaire</h3>
+    <p class="hint">Facultatif. Seuls le jour et le mois sont gardés, pour que La Concorde puisse vous le souhaiter.</p>
+    <div class="row" style="align-items:flex-end">
+      <label class="field" style="flex:1;min-width:90px">Jour<input type="number" name="jour" min="1" max="31" value="${esc(p.anniv_jour ?? '')}"></label>
+      <label class="field" style="flex:2;min-width:140px">Mois<select name="mois"><option value="">—</option>${MOIS.map((m, i) => `<option value="${i + 1}" ${p.anniv_mois === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+      <button class="btn btn-primary" type="submit">Enregistrer</button>
+    </div>
+  </form>
   <div id="mes-medailles"></div>
   <div class="section-title">Matériel qui m'est prêté</div>
   <div id="mon-materiel"><div class="meta">Chargement…</div></div>
   <button class="btn btn-ghost" id="btn-sortir">Se déconnecter</button>`);
   document.getElementById('btn-sortir').onclick = deconnexion;
+  const fa = document.getElementById('mon-anniv');
+  fa.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const jour = Number(fa.elements.jour.value) || null;
+    const mois = Number(fa.elements.mois.value) || null;
+    if ((jour === null) !== (mois === null)) return toast('Indiquez le jour et le mois, ou laissez les deux vides.');
+    if (jour && new Date(2024, mois - 1, jour).getDate() !== jour) return toast('Cette date n\'existe pas.');
+    try {
+      ok(await sb.rpc('definir_anniversaire', { jour, mois }));
+      etat.profil = { ...etat.profil, anniv_jour: jour, anniv_mois: mois };
+      toast('Anniversaire enregistré.');
+    } catch (e) { erreur(e); }
+  };
   Promise.all([
     sb.from('anciennete').select('*').eq('profil_id', etat.user.id).maybeSingle().then(ok),
     sb.from('medailles').select('*').eq('profil_id', etat.user.id).then(ok),
@@ -943,7 +985,11 @@ async function bMusiciens(zone) {
     </div>
   </form>`;
   };
-  zone.innerHTML = `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.${admin ? ' Un administrateur a tous les droits ; sinon, cochez seulement ce que la personne doit pouvoir gérer.' : ''}</p>` + tous.map(carte).join('');
+  const prochains = ok(await sb.rpc('anniversaires', { jours: 14 }));
+  const annivs = prochains.length
+    ? `<div class="card"><h3>Anniversaires des deux prochaines semaines</h3>${prochains.map((a) => `<div class="row"><span>${esc(a.nom)}</span><span class="meta">${a.dans === 0 ? "aujourd'hui" : `${a.jour} ${MOIS[a.mois - 1]}`}</span></div>`).join('')}</div>`
+    : '';
+  zone.innerHTML = annivs + `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.${admin ? ' Un administrateur a tous les droits ; sinon, cochez seulement ce que la personne doit pouvoir gérer.' : ''}</p>` + tous.map(carte).join('');
   zone.querySelectorAll('form').forEach((f) => {
     const id = f.dataset.id;
     const el = f.elements;
