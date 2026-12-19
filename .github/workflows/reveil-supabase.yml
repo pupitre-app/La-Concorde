@@ -1,0 +1,31 @@
+# Le projet Supabase gratuit se met en pause après une semaine sans activité.
+# Ce petit automatisme l'interroge deux fois par jour pour le garder éveillé,
+# y compris pendant la trêve de janvier et l'été. Il lit l'adresse et la clé publique
+# dans js/supabase-config.js : rien à régler en plus.
+name: Réveil Supabase
+
+on:
+  schedule:
+    - cron: '23 5,17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Interroger la base
+        run: |
+          URL=$(grep -oE "url: *'[^']*'" js/supabase-config.js | sed -E "s/url: *'([^']*)'/\1/")
+          CLE=$(grep -oE "cle: *'[^']*'" js/supabase-config.js | sed -E "s/cle: *'([^']*)'/\1/")
+          if [ -z "$URL" ] || [ "$URL" = "A_REMPLIR" ]; then
+            echo "Supabase pas encore configuré : rien à faire."
+            exit 0
+          fi
+          CODE=$(curl -s -o reponse.txt -w "%{http_code}" -X POST "$URL/rest/v1/rpc/ping" \
+            -H "apikey: $CLE" -H "Content-Type: application/json" -d '{}')
+          echo "Réponse $CODE : $(cat reponse.txt)"
+          test "$CODE" = "200"

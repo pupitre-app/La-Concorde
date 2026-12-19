@@ -1,15 +1,5 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import {
-  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut,
-} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import {
-  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
-  query, where, onSnapshot, serverTimestamp,
-} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-import {
-  getStorage, ref, uploadBytes, getBytes, deleteObject,
-} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js';
-import { firebaseConfig } from './firebase-config.js';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
+import { SUPABASE } from './supabase-config.js';
 import { ASSO } from './config.js';
 
 const app = document.getElementById('app');
@@ -28,10 +18,18 @@ function toast(message) {
 
 function erreur(e) {
   console.error(e);
-  const code = e?.code || '';
-  if (code.includes('permission-denied') || code.includes('unauthorized')) return toast("Accès refusé. Vérifiez que votre compte a bien été validé.");
-  if (code.includes('popup-closed')) return;
-  toast("Une erreur est survenue. Réessayez dans un instant.");
+  const code = String(e?.code ?? e?.statusCode ?? '');
+  if (code === '23503') return toast('Impossible : des parties y sont encore rattachées. Supprimez-les d\'abord.');
+  if (code === '42501' || code === '403' || /row-level security|not authorized|unauthorized/i.test(e?.message || '')) {
+    return toast('Accès refusé. Vérifiez que votre compte a bien été validé.');
+  }
+  toast('Une erreur est survenue. Réessayez dans un instant.');
+}
+
+// Les appels Supabase renvoient { data, error } : on transforme l'erreur en exception.
+function ok({ data, error }) {
+  if (error) throw error;
+  return data;
 }
 
 const ICONES = {
@@ -64,19 +62,19 @@ function page(titre, contenu, retour = '#/') {
 }
 
 // ---------------------------------------------------------------- configuration manquante
-const configOk = !Object.values(firebaseConfig).some((v) => !v || v === 'A_REMPLIR');
+const configOk = Object.values(SUPABASE).every((v) => v && v !== 'A_REMPLIR');
 if (!configOk) {
   app.innerHTML = `<div class="dark-screen"><div class="dark-inner">
     <div class="brand">${logoHtml()}<div><h1>${esc(ASSO.nom)}</h1><p>Installation en cours</p></div></div>
-    <div class="notice">${icone('infos', 22, '#E2C277')}<div>L'appli n'est pas encore reliée à son projet Firebase. Le bureau doit compléter le fichier <strong>js/firebase-config.js</strong> (voir le fichier README du dépôt).</div></div>
+    <div class="notice">${icone('infos', 22, '#E2C277')}<div>L'appli n'est pas encore reliée à sa base de données. Le bureau doit compléter le fichier <strong>js/supabase-config.js</strong> (voir le fichier README du dépôt).</div></div>
   </div></div>`;
-  throw new Error('Configuration Firebase manquante');
+  throw new Error('Configuration Supabase manquante');
 }
 
-const fb = initializeApp(firebaseConfig);
-const auth = getAuth(fb);
-const db = getFirestore(fb);
-const storage = getStorage(fb);
+const sb = createClient(SUPABASE.url, SUPABASE.cle, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' },
+});
+const BUCKET = 'partitions';
 
 // ---------------------------------------------------------------- état
 const etat = {
@@ -85,31 +83,38 @@ const etat = {
   pupitres: [],
   carnets: [],
   ongletBureau: 'demandes',
-  desabonner: null,
+  attente: null,
 };
-const estAdmin = () => etat.profil?.status === 'approved' && etat.profil?.role === 'admin';
+const estValide = () => etat.profil?.statut === 'valide';
+const estBureau = () => estValide() && etat.profil?.role === 'bureau';
 const nomPupitre = (id) => etat.pupitres.find((p) => p.id === id)?.nom ?? 'Pupitre retiré';
 const nomCarnet = (id) => etat.carnets.find((c) => c.id === id)?.nom ?? 'Hors carnet';
+const mesPupitres = () => (etat.profil?.pupitres || []).filter((id) => etat.pupitres.some((p) => p.id === id));
 
 async function chargerReferentiels() {
-  const [p, c] = await Promise.all([getDocs(collection(db, 'pupitres')), getDocs(collection(db, 'carnets'))]);
-  etat.pupitres = p.docs.map((d) => ({ id: d.id, ...d.data() })).sort(parOrdre);
-  etat.carnets = c.docs.map((d) => ({ id: d.id, ...d.data() })).sort(parOrdre);
+  const [p, c] = await Promise.all([sb.from('pupitres').select('*'), sb.from('carnets').select('*')]);
+  etat.pupitres = ok(p).sort(parOrdre);
+  etat.carnets = ok(c).sort(parOrdre);
+}
+
+async function chargerProfil() {
+  // Le profil est créé par la base à la première connexion : on lui laisse un instant si besoin.
+  for (let essai = 0; essai < 4; essai++) {
+    const res = await sb.from('profils').select('*').eq('id', etat.user.id).maybeSingle();
+    const profil = ok(res);
+    if (profil) return profil;
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- connexion
 async function connexionGoogle() {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  try {
-    await signInWithPopup(auth, provider);
-  } catch (e) {
-    if (e?.code === 'auth/popup-blocked' || e?.code === 'auth/operation-not-supported-in-this-environment') {
-      await signInWithRedirect(auth, provider);
-    } else {
-      erreur(e);
-    }
-  }
+  const { error } = await sb.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } },
+  });
+  if (error) erreur(error);
 }
 
 function ecranConnexion() {
@@ -134,50 +139,62 @@ function ecranAttente(refuse = false) {
       : "Demande envoyée : en attente de validation par le bureau. Cette page s'ouvrira d'elle-même dès que votre accès sera validé."}</div></div>
     <button class="link-light" id="btn-sortir">Se déconnecter</button>
   </div></div>`;
-  document.getElementById('btn-sortir').onclick = () => signOut(auth);
+  document.getElementById('btn-sortir').onclick = deconnexion;
 }
 
-onAuthStateChanged(auth, async (user) => {
-  etat.desabonner?.();
-  etat.desabonner = null;
-  etat.user = user;
-  etat.profil = null;
-  if (!user) return ecranConnexion();
+async function deconnexion() {
+  await sb.auth.signOut();
+  location.hash = '';
+}
 
-  const refProfil = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(refProfil);
-    if (!snap.exists()) {
-      await setDoc(refProfil, {
-        nom: user.displayName || user.email,
-        email: user.email,
-        photoURL: user.photoURL || '',
-        status: 'pending',
-        role: 'musicien',
-        pupitres: [],
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch (e) {
-    erreur(e);
+function arreterAttente() {
+  clearInterval(etat.attente);
+  etat.attente = null;
+}
+
+async function ouvrirSession(session) {
+  arreterAttente();
+  if (!session) {
+    etat.user = null; etat.profil = null;
+    return ecranConnexion();
   }
+  if (etat.user?.id === session.user.id && etat.profil) return; // simple rafraîchissement du jeton
+  etat.user = session.user;
+  try {
+    etat.profil = await chargerProfil();
+  } catch (e) { erreur(e); }
+  await appliquerProfil();
+}
 
-  etat.desabonner = onSnapshot(refProfil, async (snap) => {
-    const avant = etat.profil?.status;
-    etat.profil = snap.exists() ? snap.data() : null;
-    if (etat.profil?.status !== 'approved') return ecranAttente(etat.profil?.status === 'refused');
-    if (avant !== 'approved' || !etat.pupitres.length) {
-      try { await chargerReferentiels(); } catch (e) { erreur(e); }
+async function appliquerProfil() {
+  if (!estValide()) {
+    ecranAttente(etat.profil?.statut === 'refuse');
+    if (etat.profil?.statut !== 'refuse' && !etat.attente) {
+      // Vérifie toutes les 20 secondes si le bureau a validé la demande.
+      etat.attente = setInterval(async () => {
+        try {
+          etat.profil = await chargerProfil();
+          if (estValide()) { arreterAttente(); await appliquerProfil(); }
+        } catch { /* nouvel essai au prochain passage */ }
+      }, 20000);
     }
-    afficher();
-  }, erreur);
+    return;
+  }
+  try { await chargerReferentiels(); } catch (e) { erreur(e); }
+  afficher();
+}
+
+sb.auth.onAuthStateChange((evenement, session) => {
+  if (evenement === 'TOKEN_REFRESHED' || evenement === 'USER_UPDATED') return;
+  // Les appels à Supabase se font hors du rappel, comme le recommande la bibliothèque.
+  setTimeout(() => ouvrirSession(session), 0);
 });
 
 // ---------------------------------------------------------------- routeur
 window.addEventListener('hashchange', () => afficher());
 
 function afficher() {
-  if (etat.profil?.status !== 'approved') return;
+  if (!estValide()) return;
   const route = location.hash.replace(/^#\/?/, '').split('/')[0] || 'accueil';
   window.scrollTo(0, 0);
   const vues = { accueil: vueAccueil, agenda: vueAgenda, partitions: vuePartitions, programmes: vueProgrammes, infos: vueInfos, compte: vueCompte, bureau: vueBureau };
@@ -187,7 +204,7 @@ function afficher() {
 // ---------------------------------------------------------------- accueil
 function vueAccueil() {
   const prenom = (etat.profil.nom || '').split(' ')[0];
-  const pupitres = (etat.profil.pupitres || []).map(nomPupitre).join(' · ') || 'Aucun pupitre';
+  const pupitres = mesPupitres().map(nomPupitre).join(' · ') || 'Aucun pupitre';
   const tuile = (href, ic, titre, sous) => `<a class="tile" href="${href}">${icone(ic, 26, '#9A7A2E')}<span><span class="tile-title">${titre}</span><span class="tile-sub">${sous}</span></span></a>`;
   const social = [
     ASSO.facebook && `<a href="${esc(ASSO.facebook)}" target="_blank" rel="noopener">Facebook ${icone('externe', 14)}</a>`,
@@ -206,7 +223,7 @@ function vueAccueil() {
         ${tuile('#/partitions', 'partitions', 'Partitions', 'Mes carnets à imprimer')}
         ${tuile('#/programmes', 'programmes', 'Programmes', 'Ordre des morceaux')}
         ${tuile('#/infos', 'infos', 'Infos pratiques', 'Tenues, lieux, contacts')}
-        ${estAdmin() ? `<a class="tile wide" href="#/bureau">${icone('bureau', 26, '#E2C277')}<span><span class="tile-title">Espace bureau</span><span class="tile-sub" id="sous-bureau">Demandes, musiciens, partitions</span></span></a>` : ''}
+        ${estBureau() ? `<a class="tile wide" href="#/bureau">${icone('bureau', 26, '#E2C277')}<span><span class="tile-title">Espace bureau</span><span class="tile-sub" id="sous-bureau">Demandes, musiciens, partitions</span></span></a>` : ''}
       </nav>
       ${social ? `<div class="stack"><div class="section-title">Suivez-nous</div><div class="social">${social}</div></div>` : ''}
     </div></div>
@@ -217,11 +234,11 @@ function vueAccueil() {
   img.onload = () => { const h = document.getElementById('hero'); if (h) h.style.backgroundImage = `url("${ASSO.photo}")`; };
   img.src = ASSO.photo;
 
-  if (estAdmin()) {
-    getDocs(query(collection(db, 'users'), where('status', '==', 'pending'))).then((s) => {
+  if (estBureau()) {
+    sb.from('profils').select('id', { count: 'exact', head: true }).eq('statut', 'en_attente').then(({ count }) => {
       const el = document.getElementById('sous-bureau');
-      if (el && s.size) el.innerHTML = `${s.size} demande${s.size > 1 ? 's' : ''} en attente<span class="badge">${s.size}</span>`;
-    }).catch(() => {});
+      if (el && count) el.innerHTML = `${count} demande${count > 1 ? 's' : ''} en attente<span class="badge">${count}</span>`;
+    });
   }
 }
 
@@ -235,13 +252,6 @@ function vueAgenda() {
 }
 
 // ---------------------------------------------------------------- partitions
-async function chargerMesPartitions() {
-  // Une requête par pupitre : les règles de sécurité peuvent ainsi vérifier chaque demande.
-  const mes = etat.profil.pupitres || [];
-  const reponses = await Promise.all(mes.map((id) => getDocs(query(collection(db, 'partitions'), where('pupitreId', '==', id)))));
-  return reponses.flatMap((s) => s.docs.map((d) => ({ id: d.id, ...d.data() })));
-}
-
 function trierPartitions(liste) {
   return liste.sort((a, b) => (Number(a.numero) || 9999) - (Number(b.numero) || 9999) || String(a.titre).localeCompare(String(b.titre), 'fr'));
 }
@@ -250,34 +260,37 @@ function grouperParCarnet(liste) {
   const groupes = new Map();
   for (const c of etat.carnets) groupes.set(c.id, { nom: c.nom, items: [] });
   groupes.set('', { nom: 'Hors carnet', items: [] });
-  for (const p of liste) (groupes.get(p.carnetId || '') || groupes.get('')).items.push(p);
+  for (const p of liste) (groupes.get(p.carnet_id || '') || groupes.get('')).items.push(p);
   return [...groupes.values()].filter((g) => g.items.length);
 }
 
 function nomFichier(p) {
-  return `${p.numero ? p.numero + ' - ' : ''}${p.titre} - ${nomPupitre(p.pupitreId)}.pdf`.replace(/[\\/:*?"<>|]+/g, ' ');
+  return `${p.numero ? p.numero + ' - ' : ''}${p.titre} - ${nomPupitre(p.pupitre_id)}.pdf`.replace(/[\\/:*?"<>|]+/g, ' ');
 }
 
 async function preparerPdf(p) {
   const { filigraner } = await import('./watermark.js');
-  const octets = await getBytes(ref(storage, p.storagePath));
-  const signe = await filigraner(octets, { nom: etat.profil.nom || etat.user.email, asso: ASSO.nom });
+  const fichier = ok(await sb.storage.from(BUCKET).download(p.chemin));
+  const signe = await filigraner(await fichier.arrayBuffer(), { nom: etat.profil.nom || etat.user.email, asso: ASSO.nom });
   return URL.createObjectURL(new Blob([signe], { type: 'application/pdf' }));
 }
 
 async function vuePartitions() {
   app.innerHTML = page('Partitions', '<div class="empty">Chargement…</div>');
-  let liste;
-  try { liste = trierPartitions(await chargerMesPartitions()); } catch (e) { erreur(e); liste = []; }
+  const mes = mesPupitres();
+  let liste = [];
+  if (mes.length) {
+    try { liste = trierPartitions(ok(await sb.from('partitions').select('*').in('pupitre_id', mes))); } catch (e) { erreur(e); }
+  }
   const groupes = grouperParCarnet(liste);
-  const contenu = !(etat.profil.pupitres || []).length
+  const contenu = !mes.length
     ? '<div class="empty">Aucun pupitre ne vous est encore attribué. Le bureau s\'en occupe.</div>'
     : !groupes.length
       ? '<div class="empty">Aucune partition pour votre pupitre pour l\'instant.</div>'
       : `<p class="hint">Chaque partie porte votre nom en filigrane. Merci de la garder pour votre usage au sein de La Concorde.</p>` +
         groupes.map((g) => `<div class="section-title">${esc(g.nom)}</div>` + g.items.map((p) => `
           <div class="card"><div class="row">
-            <div class="row-main"><div class="part-title">${p.numero ? esc(p.numero) + ' · ' : ''}${esc(p.titre)}</div><div class="meta">${esc(nomPupitre(p.pupitreId))}</div></div>
+            <div class="row-main"><div class="part-title">${p.numero ? esc(p.numero) + ' · ' : ''}${esc(p.titre)}</div><div class="meta">${esc(nomPupitre(p.pupitre_id))}</div></div>
             <div class="btns">
               <button class="btn btn-primary" data-ouvrir="${esc(p.id)}">Ouvrir</button>
               <button class="btn btn-ghost" data-telecharger="${esc(p.id)}">Télécharger</button>
@@ -314,7 +327,7 @@ function carteProgramme(p) {
   const morceaux = (p.morceaux || []).filter(Boolean);
   return `<div class="card">
     <h2>${esc(p.titre)}</h2>
-    ${p.date || p.lieu ? `<div class="meta">${esc([p.date, p.lieu].filter(Boolean).join(' · '))}</div>` : ''}
+    ${p.date_texte || p.lieu ? `<div class="meta">${esc([p.date_texte, p.lieu].filter(Boolean).join(' · '))}</div>` : ''}
     ${morceaux.length ? `<ol class="morceaux">${morceaux.map((m) => `<li>${esc(m)}</li>`).join('')}</ol>` : '<div class="meta">Programme à venir.</div>'}
     ${p.remarques ? `<div class="prose meta">${esc(p.remarques)}</div>` : ''}
   </div>`;
@@ -323,18 +336,20 @@ function carteProgramme(p) {
 async function vueProgrammes() {
   app.innerHTML = page('Programmes', '<div class="empty">Chargement…</div>');
   let liste = [];
-  try {
-    const s = await getDocs(query(collection(db, 'programmes'), where('publie', '==', true)));
-    liste = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.ordre ?? 0) - (b.ordre ?? 0));
-  } catch (e) { erreur(e); }
+  try { liste = ok(await sb.from('programmes').select('*').eq('publie', true).order('ordre')); } catch (e) { erreur(e); }
   app.querySelector('.content').innerHTML = liste.length ? liste.map(carteProgramme).join('') : '<div class="empty">Aucun programme publié pour l\'instant.</div>';
 }
 
 // ---------------------------------------------------------------- infos pratiques
+async function lireInfos() {
+  const ligne = ok(await sb.from('infos').select('texte').eq('id', 'pratiques').maybeSingle());
+  return ligne?.texte || '';
+}
+
 async function vueInfos() {
   app.innerHTML = page('Infos pratiques', '<div class="empty">Chargement…</div>');
   let texte = '';
-  try { const s = await getDoc(doc(db, 'infos', 'pratiques')); texte = s.exists() ? s.data().texte : ''; } catch (e) { erreur(e); }
+  try { texte = await lireInfos(); } catch (e) { erreur(e); }
   app.querySelector('.content').innerHTML = texte ? `<div class="card"><div class="prose">${esc(texte)}</div></div>` : '<div class="empty">Aucune information pour l\'instant.</div>';
 }
 
@@ -344,11 +359,11 @@ function vueCompte() {
   app.innerHTML = page('Mon compte', `<div class="card">
     <h2>${esc(p.nom)}</h2>
     <div class="meta">${esc(p.email)}</div>
-    <div class="meta">Pupitre : ${esc((p.pupitres || []).map(nomPupitre).join(', ') || 'aucun')}</div>
-    ${estAdmin() ? '<div class="meta">Membre du bureau</div>' : ''}
+    <div class="meta">Pupitre : ${esc(mesPupitres().map(nomPupitre).join(', ') || 'aucun')}</div>
+    ${estBureau() ? '<div class="meta">Membre du bureau</div>' : ''}
   </div>
   <button class="btn btn-ghost" id="btn-sortir">Se déconnecter</button>`);
-  document.getElementById('btn-sortir').onclick = () => signOut(auth).then(() => { location.hash = ''; });
+  document.getElementById('btn-sortir').onclick = deconnexion;
 }
 
 // ================================================================ ESPACE BUREAU
@@ -363,8 +378,14 @@ function cochesPupitres(nom, choisis = []) {
 }
 const cochesValeurs = (racine, nom) => [...racine.querySelectorAll(`input[name="${nom}"]:checked`)].map((i) => i.value);
 
+async function majProfil(id, champs) {
+  const lignes = ok(await sb.from('profils').update(champs).eq('id', id).select('id'));
+  if (!lignes?.length) throw Object.assign(new Error('Modification refusée'), { code: '42501' });
+  if (id === etat.user.id) etat.profil = { ...etat.profil, ...champs };
+}
+
 async function vueBureau() {
-  if (!estAdmin()) { location.hash = ''; return; }
+  if (!estBureau()) { location.hash = ''; return; }
   app.innerHTML = page('Espace bureau', `
     <div class="tabs" role="tablist">${ONGLETS.map(([id, nom]) => `<button class="tab" role="tab" data-onglet="${id}" aria-selected="${etat.ongletBureau === id}">${nom}</button>`).join('')}</div>
     <div id="bureau" class="stack"><div class="empty">Chargement…</div></div>`);
@@ -378,10 +399,9 @@ async function vueBureau() {
 
 // ---- demandes en attente
 async function bDemandes(zone) {
-  const s = await getDocs(query(collection(db, 'users'), where('status', '==', 'pending')));
-  const liste = s.docs.map((d) => ({ uid: d.id, ...d.data() }));
+  const liste = ok(await sb.from('profils').select('*').eq('statut', 'en_attente').order('cree_le'));
   if (!liste.length) { zone.innerHTML = '<div class="empty">Aucune demande en attente.</div>'; return; }
-  zone.innerHTML = liste.map((u) => `<form class="card stack" data-uid="${esc(u.uid)}">
+  zone.innerHTML = liste.map((u) => `<form class="card stack" data-id="${esc(u.id)}">
     <div><h3>${esc(u.nom)}</h3><div class="meta">${esc(u.email)}</div></div>
     <div class="section-title" style="margin:0">Pupitre(s)</div>
     ${cochesPupitres('pupitre')}
@@ -392,58 +412,57 @@ async function bDemandes(zone) {
       ev.preventDefault();
       const pupitres = cochesValeurs(f, 'pupitre');
       if (!pupitres.length) return toast('Choisissez au moins un pupitre.');
-      try { await updateDoc(doc(db, 'users', f.dataset.uid), { status: 'approved', pupitres }); toast('Accès validé.'); vueBureau(); } catch (e) { erreur(e); }
+      try { await majProfil(f.dataset.id, { statut: 'valide', pupitres }); toast('Accès validé.'); vueBureau(); } catch (e) { erreur(e); }
     };
     f.querySelector('[data-refuser]').onclick = async () => {
       if (!confirm('Refuser cette demande ?')) return;
-      try { await updateDoc(doc(db, 'users', f.dataset.uid), { status: 'refused' }); toast('Demande refusée.'); vueBureau(); } catch (e) { erreur(e); }
+      try { await majProfil(f.dataset.id, { statut: 'refuse' }); toast('Demande refusée.'); vueBureau(); } catch (e) { erreur(e); }
     };
   });
 }
 
 // ---- musiciens
 async function bMusiciens(zone) {
-  const s = await getDocs(collection(db, 'users'));
-  const tous = s.docs.map((d) => ({ uid: d.id, ...d.data() })).filter((u) => u.status !== 'pending').sort((a, b) => String(a.nom).localeCompare(String(b.nom), 'fr'));
+  const tous = ok(await sb.from('profils').select('*').neq('statut', 'en_attente').order('nom'));
   if (!tous.length) { zone.innerHTML = '<div class="empty">Aucun musicien pour l\'instant.</div>'; return; }
-  zone.innerHTML = `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.</p>` + tous.map((u) => `<form class="card stack" data-uid="${esc(u.uid)}">
-    <div class="meta">${esc(u.email)}${u.status === 'refused' ? ' · <strong>accès désactivé</strong>' : ''}</div>
+  const moi = etat.user.id;
+  zone.innerHTML = `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.</p>` + tous.map((u) => `<form class="card stack" data-id="${esc(u.id)}">
+    <div class="meta">${esc(u.email)}${u.statut === 'refuse' ? ' · <strong>accès désactivé</strong>' : ''}</div>
     <label class="field">Nom<input type="text" name="nom" value="${esc(u.nom)}" required></label>
     ${cochesPupitres('pupitre', u.pupitres || [])}
-    <label class="check" style="align-self:flex-start"><input type="checkbox" name="admin" ${u.role === 'admin' ? 'checked' : ''} ${u.uid === etat.user.uid ? 'disabled' : ''}>Membre du bureau (gère l'appli)</label>
+    <label class="check" style="align-self:flex-start"><input type="checkbox" name="bureau" ${u.role === 'bureau' ? 'checked' : ''} ${u.id === moi ? 'disabled' : ''}>Membre du bureau (gère l'appli)</label>
     <div class="btns">
       <button class="btn btn-primary" type="submit">Enregistrer</button>
-      ${u.uid === etat.user.uid ? '' : u.status === 'refused'
+      ${u.id === moi ? '' : u.statut === 'refuse'
         ? '<button class="btn btn-ghost" type="button" data-reactiver>Réactiver l\'accès</button>'
         : '<button class="btn btn-danger" type="button" data-retirer>Retirer l\'accès</button>'}
     </div>
   </form>`).join('');
   zone.querySelectorAll('form').forEach((f) => {
-    const uid = f.dataset.uid;
+    const id = f.dataset.id;
     f.onsubmit = async (ev) => {
       ev.preventDefault();
-      const maj = { nom: f.nom.value.trim(), pupitres: cochesValeurs(f, 'pupitre') };
-      if (uid !== etat.user.uid) maj.role = f.admin.checked ? 'admin' : 'musicien';
-      try { await updateDoc(doc(db, 'users', uid), maj); toast('Enregistré.'); } catch (e) { erreur(e); }
+      const maj = { nom: f.elements.nom.value.trim(), pupitres: cochesValeurs(f, 'pupitre') };
+      if (id !== moi) maj.role = f.elements.bureau.checked ? 'bureau' : 'musicien';
+      try { await majProfil(id, maj); toast('Enregistré.'); } catch (e) { erreur(e); }
     };
     const retirer = f.querySelector('[data-retirer]');
     if (retirer) retirer.onclick = async () => {
       if (!confirm('Retirer l\'accès à ce compte ? Il ne verra plus aucune partition.')) return;
-      try { await updateDoc(doc(db, 'users', uid), { status: 'refused', role: 'musicien' }); toast('Accès retiré.'); vueBureau(); } catch (e) { erreur(e); }
+      try { await majProfil(id, { statut: 'refuse', role: 'musicien' }); toast('Accès retiré.'); vueBureau(); } catch (e) { erreur(e); }
     };
     const reactiver = f.querySelector('[data-reactiver]');
     if (reactiver) reactiver.onclick = async () => {
-      try { await updateDoc(doc(db, 'users', uid), { status: 'approved' }); toast('Accès réactivé.'); vueBureau(); } catch (e) { erreur(e); }
+      try { await majProfil(id, { statut: 'valide' }); toast('Accès réactivé.'); vueBureau(); } catch (e) { erreur(e); }
     };
   });
 }
 
 // ---- partitions
 async function bPartitions(zone) {
-  const s = await getDocs(collection(db, 'partitions'));
-  const toutes = trierPartitions(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+  const toutes = trierPartitions(ok(await sb.from('partitions').select('*')));
   const filtre = etat.filtrePupitre ?? '';
-  const visibles = filtre ? toutes.filter((p) => p.pupitreId === filtre) : toutes;
+  const visibles = filtre ? toutes.filter((p) => p.pupitre_id === filtre) : toutes;
   const options = (liste, choix, vide) => `${vide ? `<option value="">${vide}</option>` : ''}${liste.map((x) => `<option value="${esc(x.id)}" ${x.id === choix ? 'selected' : ''}>${esc(x.nom)}</option>`).join('')}`;
   const dernier = etat.dernierAjout || {};
 
@@ -458,9 +477,9 @@ async function bPartitions(zone) {
     <button class="btn btn-primary" type="submit">Envoyer</button>
   </form>
   <div class="row"><div class="section-title">Parties en ligne (${visibles.length})</div>
-    <select id="filtre" style="max-width:220px">${options(etat.pupitres, filtre, 'Tous les pupitres')}</select></div>
+    <select id="filtre" style="max-width:220px" aria-label="Filtrer par pupitre">${options(etat.pupitres, filtre, 'Tous les pupitres')}</select></div>
   ${visibles.length ? visibles.map((p) => `<div class="card"><div class="row">
-      <div class="row-main"><div class="part-title">${p.numero ? esc(p.numero) + ' · ' : ''}${esc(p.titre)}</div><div class="meta">${esc(nomPupitre(p.pupitreId))} · ${esc(nomCarnet(p.carnetId))}</div></div>
+      <div class="row-main"><div class="part-title">${p.numero ? esc(p.numero) + ' · ' : ''}${esc(p.titre)}</div><div class="meta">${esc(nomPupitre(p.pupitre_id))} · ${esc(nomCarnet(p.carnet_id))}</div></div>
       <button class="btn btn-danger" data-suppr="${esc(p.id)}">Supprimer</button>
     </div></div>`).join('') : '<div class="empty">Aucune partie.</div>'}`;
 
@@ -468,21 +487,26 @@ async function bPartitions(zone) {
   const f = document.getElementById('ajout');
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const fichier = f.fichier.files[0];
+    const fichier = f.elements.fichier.files[0];
     if (!fichier) return;
     if (fichier.type && fichier.type !== 'application/pdf') return toast('Le fichier doit être un PDF.');
     const bouton = f.querySelector('button[type="submit"]');
     bouton.disabled = true; bouton.textContent = 'Envoi…';
+    const pupitreId = f.elements.pupitre.value;
+    const propre = fichier.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
+    const chemin = `${pupitreId}/${Date.now()}-${propre}`;
+    const champs = { titre: f.elements.titre.value.trim(), numero: f.elements.numero.value.trim(), carnet: f.elements.carnet.value };
     try {
-      const pupitreId = f.pupitre.value;
-      const propre = fichier.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
-      const chemin = `partitions/${pupitreId}/${Date.now()}-${propre}`;
-      await uploadBytes(ref(storage, chemin), fichier, { contentType: 'application/pdf' });
-      await addDoc(collection(db, 'partitions'), {
-        titre: f.titre.value.trim(), numero: f.numero.value.trim(), carnetId: f.carnet.value,
-        pupitreId, storagePath: chemin, createdAt: serverTimestamp(),
-      });
-      etat.dernierAjout = { titre: f.titre.value.trim(), numero: f.numero.value.trim(), carnet: f.carnet.value };
+      ok(await sb.storage.from(BUCKET).upload(chemin, fichier, { contentType: 'application/pdf' }));
+      try {
+        ok(await sb.from('partitions').insert({
+          titre: champs.titre, numero: champs.numero, carnet_id: champs.carnet || null, pupitre_id: pupitreId, chemin,
+        }));
+      } catch (e) {
+        await sb.storage.from(BUCKET).remove([chemin]); // pas de fichier orphelin
+        throw e;
+      }
+      etat.dernierAjout = champs;
       toast(`Partie ajoutée pour ${nomPupitre(pupitreId)}.`);
       vueBureau();
     } catch (e) { erreur(e); bouton.disabled = false; bouton.textContent = 'Envoyer'; }
@@ -490,10 +514,10 @@ async function bPartitions(zone) {
   const parId = new Map(toutes.map((p) => [p.id, p]));
   zone.querySelectorAll('[data-suppr]').forEach((b) => b.onclick = async () => {
     const p = parId.get(b.dataset.suppr);
-    if (!confirm(`Supprimer « ${p.titre} » (${nomPupitre(p.pupitreId)}) ?`)) return;
+    if (!confirm(`Supprimer « ${p.titre} » (${nomPupitre(p.pupitre_id)}) ?`)) return;
     try {
-      await deleteObject(ref(storage, p.storagePath)).catch((e) => { if (e?.code !== 'storage/object-not-found') throw e; });
-      await deleteDoc(doc(db, 'partitions', p.id));
+      ok(await sb.storage.from(BUCKET).remove([p.chemin]));
+      ok(await sb.from('partitions').delete().eq('id', p.id));
       toast('Partie supprimée.'); vueBureau();
     } catch (e) { erreur(e); }
   });
@@ -501,12 +525,11 @@ async function bPartitions(zone) {
 
 // ---- programmes
 async function bProgrammes(zone) {
-  const s = await getDocs(collection(db, 'programmes'));
-  const liste = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.ordre ?? 0) - (b.ordre ?? 0));
+  const liste = ok(await sb.from('programmes').select('*').order('ordre'));
   const formulaire = (p = {}) => `<form class="card stack" data-id="${esc(p.id || '')}">
     <h2>${p.id ? 'Modifier' : 'Nouveau programme'}</h2>
     <label class="field">Titre (ex. nom du concert)<input type="text" name="titre" required value="${esc(p.titre || '')}"></label>
-    <label class="field">Date (texte libre)<input type="text" name="date" value="${esc(p.date || '')}"></label>
+    <label class="field">Date (texte libre)<input type="text" name="date_texte" value="${esc(p.date_texte || '')}"></label>
     <label class="field">Lieu<input type="text" name="lieu" value="${esc(p.lieu || '')}"></label>
     <label class="field">Morceaux, dans l'ordre (un par ligne)<textarea name="morceaux">${esc((p.morceaux || []).join('\n'))}</textarea></label>
     <label class="field">Remarques (tenue, rendez-vous…)<textarea name="remarques" style="min-height:80px">${esc(p.remarques || '')}</textarea></label>
@@ -516,40 +539,41 @@ async function bProgrammes(zone) {
   </form>`;
   zone.innerHTML = formulaire() + (liste.length ? `<div class="section-title">Programmes existants</div>` + liste.map(formulaire).join('') : '');
   zone.querySelectorAll('form').forEach((f) => {
+    const el = f.elements;
     f.onsubmit = async (ev) => {
       ev.preventDefault();
       const data = {
-        titre: f.titre.value.trim(), date: f.date.value.trim(), lieu: f.lieu.value.trim(),
-        morceaux: f.morceaux.value.split('\n').map((m) => m.trim()).filter(Boolean),
-        remarques: f.remarques.value.trim(), ordre: Number(f.ordre.value) || 0, publie: f.publie.checked,
+        titre: el.titre.value.trim(), date_texte: el.date_texte.value.trim(), lieu: el.lieu.value.trim(),
+        morceaux: el.morceaux.value.split('\n').map((m) => m.trim()).filter(Boolean),
+        remarques: el.remarques.value.trim(), ordre: Number(el.ordre.value) || 0, publie: el.publie.checked,
       };
       try {
-        if (f.dataset.id) await setDoc(doc(db, 'programmes', f.dataset.id), data);
-        else await addDoc(collection(db, 'programmes'), data);
+        if (f.dataset.id) ok(await sb.from('programmes').update(data).eq('id', f.dataset.id));
+        else ok(await sb.from('programmes').insert(data));
         toast('Programme enregistré.'); vueBureau();
       } catch (e) { erreur(e); }
     };
     const suppr = f.querySelector('[data-suppr]');
     if (suppr) suppr.onclick = async () => {
       if (!confirm('Supprimer ce programme ?')) return;
-      try { await deleteDoc(doc(db, 'programmes', f.dataset.id)); toast('Programme supprimé.'); vueBureau(); } catch (e) { erreur(e); }
+      try { ok(await sb.from('programmes').delete().eq('id', f.dataset.id)); toast('Programme supprimé.'); vueBureau(); } catch (e) { erreur(e); }
     };
   });
 }
 
 // ---- infos pratiques
 async function bInfos(zone) {
-  const s = await getDoc(doc(db, 'infos', 'pratiques'));
+  const texte = await lireInfos();
   zone.innerHTML = `<form class="card stack" id="infos">
     <h2>Infos pratiques</h2>
     <p class="hint">Texte affiché à tous les musiciens validés : tenues, lieux de répétition, contacts du bureau…</p>
-    <textarea name="texte" style="min-height:280px">${esc(s.exists() ? s.data().texte : '')}</textarea>
+    <textarea name="texte" style="min-height:280px" aria-label="Infos pratiques">${esc(texte)}</textarea>
     <button class="btn btn-primary" type="submit">Enregistrer</button>
   </form>`;
   const f = document.getElementById('infos');
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    try { await setDoc(doc(db, 'infos', 'pratiques'), { texte: f.texte.value }); toast('Infos enregistrées.'); } catch (e) { erreur(e); }
+    try { ok(await sb.from('infos').upsert({ id: 'pratiques', texte: f.elements.texte.value })); toast('Infos enregistrées.'); } catch (e) { erreur(e); }
   };
 }
 
@@ -557,29 +581,25 @@ async function bInfos(zone) {
 async function bPupitres(zone) {
   const bloc = (type, titre, liste, aide) => `<div class="card stack">
     <h2>${titre}</h2><p class="hint">${aide}</p>
-    ${liste.map((x) => `<div class="row"><span>${esc(x.nom)}</span><button class="btn btn-danger" data-suppr-${type}="${esc(x.id)}">Supprimer</button></div>`).join('') || '<div class="meta">Aucun pour l\'instant.</div>'}
-    <form class="row" data-ajout="${type}"><input type="text" name="nom" placeholder="Nom" required style="flex:1;min-width:160px"><button class="btn btn-primary" type="submit">Ajouter</button></form>
+    ${liste.map((x) => `<div class="row"><span>${esc(x.nom)}</span><button class="btn btn-danger" data-suppr="${type}" data-id="${esc(x.id)}">Supprimer</button></div>`).join('') || '<div class="meta">Aucun pour l\'instant.</div>'}
+    <form class="row" data-ajout="${type}"><input type="text" name="nom" placeholder="Nom" aria-label="Nom" required style="flex:1;min-width:160px"><button class="btn btn-primary" type="submit">Ajouter</button></form>
   </div>`;
   zone.innerHTML =
-    bloc('pupitre', 'Pupitres', etat.pupitres, 'Chaque musicien ne voit que les parties des pupitres qui lui sont attribués.') +
-    bloc('carnet', 'Carnets', etat.carnets, 'Par exemple : carnet patriotique, carnet d\'animation, carnet de Noël.');
+    bloc('pupitres', 'Pupitres', etat.pupitres, 'Chaque musicien ne voit que les parties des pupitres qui lui sont attribués.') +
+    bloc('carnets', 'Carnets', etat.carnets, 'Par exemple : carnet patriotique, carnet d\'animation, carnet de Noël.');
 
   zone.querySelectorAll('[data-ajout]').forEach((f) => f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const type = f.dataset.ajout;
-    const liste = type === 'pupitre' ? etat.pupitres : etat.carnets;
-    try {
-      await addDoc(collection(db, type === 'pupitre' ? 'pupitres' : 'carnets'), { nom: f.nom.value.trim(), ordre: liste.length });
-      vueBureau();
-    } catch (e) { erreur(e); }
+    const table = f.dataset.ajout;
+    const liste = table === 'pupitres' ? etat.pupitres : etat.carnets;
+    try { ok(await sb.from(table).insert({ nom: f.elements.nom.value.trim(), ordre: liste.length })); vueBureau(); } catch (e) { erreur(e); }
   });
-  zone.querySelectorAll('[data-suppr-pupitre],[data-suppr-carnet]').forEach((b) => b.onclick = async () => {
-    const estPupitre = b.hasAttribute('data-suppr-pupitre');
-    const id = estPupitre ? b.dataset.supprPupitre : b.dataset.supprCarnet;
-    const msg = estPupitre
-      ? 'Supprimer ce pupitre ? Les musiciens qui l\'avaient ne verront plus ses parties.'
+  zone.querySelectorAll('[data-suppr]').forEach((b) => b.onclick = async () => {
+    const table = b.dataset.suppr;
+    const msg = table === 'pupitres'
+      ? 'Supprimer ce pupitre ? Il faut d\'abord avoir supprimé ses parties.'
       : 'Supprimer ce carnet ? Ses parties passeront dans « Hors carnet ».';
     if (!confirm(msg)) return;
-    try { await deleteDoc(doc(db, estPupitre ? 'pupitres' : 'carnets', id)); vueBureau(); } catch (e) { erreur(e); }
+    try { ok(await sb.from(table).delete().eq('id', b.dataset.id)); vueBureau(); } catch (e) { erreur(e); }
   });
 }

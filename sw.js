@@ -1,8 +1,8 @@
 // Mise en cache de l'enveloppe de l'appli pour un démarrage rapide.
 // Les données (comptes, partitions) ne sont jamais mises en cache ici.
-const CACHE = 'concorde-v1';
+const CACHE = 'concorde-v2';
 const COQUILLE = [
-  './', 'index.html', 'css/style.css', 'js/app.js', 'js/config.js', 'js/firebase-config.js', 'js/watermark.js',
+  './', 'index.html', 'css/style.css', 'js/app.js', 'js/config.js', 'js/supabase-config.js', 'js/watermark.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 
