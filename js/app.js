@@ -281,17 +281,32 @@ function vueAccueil() {
 }
 
 // ---------------------------------------------------------------- agenda
+// Types et couleurs repris de la feuille de route des musiciens (planning 2026-2027, version 20).
 const TYPES = {
   repetition: 'Répétition',
+  defile: 'Exercice de défilé',
   pupitre: 'Répétition de pupitre',
   generale: 'Générale',
   concert: 'Concert',
-  ceremonie: 'Cérémonie patriotique',
+  ceremonie: 'Cérémonie',
   animation: 'Animation',
   sortie: 'Autre sortie',
+  vie_asso: 'Vie associative',
+  repos: 'Repos',
 };
-// Les sorties et la générale convoquent tout le monde et ressortent en couleur pleine dans l'agenda.
-const POUR_TOUS = ['generale', 'concert', 'ceremonie', 'animation', 'sortie'];
+const LEGENDE = {
+  repetition: 'séance de travail ordinaire',
+  defile: 'travail de la marche, carnet patriotique',
+  generale: 'mise au point avant une sortie, tout le monde',
+  concert: 'concert ou prestation scénique',
+  ceremonie: 'cérémonie patriotique ou religieuse',
+  animation: 'marché de Noël, brocante, parade',
+  vie_asso: 'AG, repas, pas de répétition',
+  repos: 'vacances scolaires, trêve',
+};
+// Ces types convoquent tout le monde ; les sorties ressortent en couleur pleine.
+const POUR_TOUS = ['generale', 'concert', 'ceremonie', 'animation', 'sortie', 'vie_asso'];
+const SORTIES = ['concert', 'ceremonie', 'animation', 'sortie'];
 const FAMILLES = { harmonie: 'Harmonie', ordonnance: "Instruments d'ordonnance", les_deux: "Harmonie et instruments d'ordonnance" };
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
 const dateLongue = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -303,6 +318,8 @@ const moisAnnee = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-
 // Qui est convoqué : l'harmonie à chaque répétition, les instruments d'ordonnance quand ils sont
 // ajoutés, tout le monde pour une générale ou une sortie, les pupitres cochés pour une répétition de pupitre.
 function convocation(s) {
+  if (s.type === 'repos') return 'Pas de répétition';
+  if (s.type === 'defile') return "Harmonie + instruments d'ordonnance";
   if (POUR_TOUS.includes(s.type)) return 'Tout le monde';
   if (s.type === 'pupitre') return `Pupitres : ${(s.pupitres || []).map(nomPupitre).join(', ') || 'à préciser'}`;
   return s.ordonnance ? "Harmonie + instruments d'ordonnance" : 'Harmonie';
@@ -310,7 +327,8 @@ function convocation(s) {
 
 function concerne(s, profil = etat.profil) {
   const famille = profil.famille || 'harmonie';
-  if (POUR_TOUS.includes(s.type)) return true;
+  if (s.type === 'repos') return false;
+  if (s.type === 'defile' || POUR_TOUS.includes(s.type)) return true;
   if (s.type === 'pupitre') return (s.pupitres || []).some((id) => (profil.pupitres || []).includes(id));
   if (famille === 'ordonnance') return !!s.ordonnance;
   return true;
@@ -318,7 +336,7 @@ function concerne(s, profil = etat.profil) {
 
 async function chargerSeances() {
   const liste = ok(await sb.from('seances').select('*').gte('jour', aujourdhui()).order('jour'));
-  return liste.sort((x, y) => x.jour.localeCompare(y.jour) || String(x.heure).localeCompare(String(y.heure)));
+  return liste.sort((x, y) => x.jour.localeCompare(y.jour) || (!x.heure - !y.heure) || String(x.heure).localeCompare(String(y.heure)));
 }
 
 const REPONSES = { oui: 'Je viens', peut_etre: 'Peut-être', non: 'Absent' };
@@ -331,18 +349,21 @@ function boutonsReponse(s, actuelle) {
 function carteSeance(s, { bureau = false, reponse = null, extra = '' } = {}) {
   const pourMoi = concerne(s);
   const morceaux = (s.morceaux || []).filter(Boolean);
-  const plein = POUR_TOUS.includes(s.type);
+  const plein = SORTIES.includes(s.type);
+  const repos = s.type === 'repos';
   return `<div class="card seance ${esc(s.type)}${plein ? ' plein' : ''}${!pourMoi && !bureau ? ' pas-pour-moi' : ''}">
     <div class="row">
       <div class="row-main">
         <div class="seance-date">${esc(dateLongue(s.jour))}${s.heure ? ' · ' + esc(s.heure) : ''}</div>
         <h2>${esc(s.titre || TYPES[s.type])}</h2>
       </div>
-      ${bureau ? '' : `<span class="statut ${pourMoi ? 'oui' : 'non'}">${pourMoi ? 'Vous êtes attendu' : 'Pas convoqué'}</span>`}
+      ${bureau || repos ? '' : `<span class="statut ${pourMoi ? 'oui' : 'non'}">${pourMoi ? 'Vous êtes attendu' : 'Pas convoqué'}</span>`}
     </div>
     <div class="meta">${esc(s.titre ? TYPES[s.type] + ' · ' : '')}${esc(convocation(s))}</div>
+    ${s.statut ? `<div class="incertain">${esc(s.statut)}</div>` : ''}
     ${s.lieu ? `<div class="meta">Lieu : ${esc(s.lieu)}</div>` : ''}
-    ${s.tenue ? `<div class="meta">Tenue : ${esc(s.tenue)}</div>` : ''}
+    ${s.a_apporter ? `<div class="apporter">À apporter : ${esc(s.a_apporter)}</div>` : ''}
+    ${s.tenue ? `<div class="apporter">Tenue : ${esc(s.tenue)}</div>` : ''}
     ${morceaux.length ? `<div class="meta">Au programme :</div><ol class="morceaux">${morceaux.map((m) => `<li>${esc(m)}</li>`).join('')}</ol>` : ''}
     ${s.remarques ? `<div class="prose meta">${esc(s.remarques)}</div>` : ''}
     ${!bureau && pourMoi ? boutonsReponse(s, reponse) : ''}
@@ -386,7 +407,8 @@ async function vueAgenda() {
     ? `<a class="btn btn-ghost" href="${esc(ASSO.agendaEmbed.replace('/embed?', '/r?'))}" target="_blank" rel="noopener">Ouvrir aussi le Google Agenda ${icone('externe', 14)}</a>`
     : '';
   const zone = app.querySelector('.content');
-  const legende = `<div class="legende" aria-label="Légende des couleurs">${['concert', 'ceremonie', 'animation', 'generale'].map((t) => `<span><i class="pastille ${t}"></i>${TYPES[t]}</span>`).join('')}<span><i class="pastille repetition"></i>Répétitions</span></div>`;
+  const legende = `<details class="legende-bloc"><summary class="legende" aria-label="Légende des couleurs">${['concert', 'ceremonie', 'animation', 'generale', 'defile', 'repetition', 'vie_asso', 'repos'].map((t) => `<span><i class="pastille ${t}"></i>${TYPES[t]}</span>`).join('')}</summary>
+    <div class="meta" style="margin-top:8px">${Object.entries(LEGENDE).map(([t, d]) => `<div><strong>${TYPES[t]}</strong> : ${d}</div>`).join('')}</div></details>`;
   zone.innerHTML = (blocs ? legende + '<p class="hint">Indiquez pour chaque date si vous venez : le bureau sait ainsi qui sera là.</p>' + blocs : '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
   brancherReponses(zone);
 }
@@ -659,7 +681,9 @@ async function bAgenda(zone) {
       <p class="hint" style="margin-top:6px">L'harmonie est toujours convoquée. Cochez quand les instruments d'ordonnance doivent venir aussi.</p></div>
     <div data-pour="pupitre"><div class="section-title" style="margin:0 0 8px">Pupitres convoqués</div>${cochesPupitres('pupitre', s.pupitres || [])}</div>
     <label class="field">Morceaux travaillés ou joués (un par ligne)<textarea name="morceaux" style="min-height:100px">${esc((s.morceaux || []).join('\n'))}</textarea></label>
+    <label class="field">À apporter (carnets, programme…)<input type="text" name="a_apporter" value="${esc(s.a_apporter || '')}"></label>
     <label class="field">Tenue<input type="text" name="tenue" value="${esc(s.tenue || '')}"></label>
+    <label class="field">Statut (laisser vide si c'est acquis ; sinon « à confirmer », « horaire inconnu »…)<input type="text" name="statut" value="${esc(s.statut || '')}"></label>
     <label class="field">Remarques<textarea name="remarques" style="min-height:70px">${esc(s.remarques || '')}</textarea></label>
     <div class="btns"><button class="btn btn-primary" type="submit">Enregistrer</button>${s.id ? '<button class="btn btn-danger" type="button" data-suppr>Supprimer</button>' : ''}</div>
   </form>`;
@@ -676,9 +700,10 @@ async function bAgenda(zone) {
       const data = {
         type, titre: el.titre.value.trim(), jour: el.jour.value, heure: el.heure.value.trim(), lieu: el.lieu.value.trim(),
         morceaux: el.morceaux.value.split('\n').map((m) => m.trim()).filter(Boolean),
-        ordonnance: type === 'repetition' && el.ordonnance.checked,
+        ordonnance: type === 'defile' || (type === 'repetition' && el.ordonnance.checked),
         pupitres: type === 'pupitre' ? cochesValeurs(f, 'pupitre') : [],
         tenue: el.tenue.value.trim(), remarques: el.remarques.value.trim(),
+        a_apporter: el.a_apporter.value.trim(), statut: el.statut.value.trim(),
       };
       if (type === 'pupitre' && !data.pupitres.length) return toast('Cochez au moins un pupitre.');
       try {

@@ -9,7 +9,7 @@ Appli web privée (installable sur le téléphone) pour les musiciens et bénév
   - l'harmonie est convoquée à chaque répétition ;
   - les instruments d'ordonnance s'y ajoutent quand la case « Instruments d'ordonnance attendus » est cochée (exercice de défilé, par exemple) ;
   - une générale ou une sortie convoque tout le monde ; une répétition de pupitre, les pupitres cochés.
-  La prochaine date qui le concerne s'affiche en haut de l'accueil. Code couleur : concerts, cérémonies patriotiques, animations et générales en couleurs pleines (avec légende), répétitions en teinte pâle.
+  La prochaine date qui le concerne s'affiche en haut de l'accueil. Code couleur repris de la feuille de route des musiciens : concert en rouge, cérémonie en marine, animation en magenta (couleurs pleines) ; exercice de défilé en bleu pâle, générale en pêche, vie associative en beige, repos en gris, répétition en blanc. Les mentions incertaines (« à confirmer », « horaire inconnu ») apparaissent en rouge italique, ce qu'il faut apporter et la tenue sur fond jaune pâle.
 - **Anniversaires** : chaque musicien peut indiquer, s'il le souhaite, le jour et le mois (pas l'année) dans « Mon compte ». Le jour J, l'accueil affiche l'anniversaire à tous ; le bureau voit ceux des deux semaines à venir.
 - **Réponses aux dates** : sur chaque date où il est attendu, le musicien répond « Je viens », « Peut-être » ou « Absent ». Le bureau voit le bilan date par date : qui vient, qui hésite, qui est absent, qui n'a pas répondu, avec les pupitres.
 - **Pointage des présences** : la personne chargée du pointage ouvre la date, et touche les noms des présents (un clic par personne). L'appli calcule l'assiduité de chacun depuis le 1er septembre (présences / convocations).
@@ -36,7 +36,8 @@ L'appli est faite de fichiers simples (HTML, CSS, JavaScript), sans étape de co
 
 1. Créer un compte sur https://supabase.com (avec le compte Google de l'association, par exemple), puis **New project** : nom `la-concorde`, un mot de passe de base de données (à conserver), région **Europe (Paris ou Francfort)**.
 2. Une fois le projet prêt : **SQL Editor** > New query > coller tout le contenu de `supabase/schema.sql` > **Run**. Cela crée les tables, les règles de sécurité et le dossier privé des PDF.
-3. **Project Settings > API** (ou bouton **Connect**) : copier la **Project URL** et la clé publique (**publishable**, ou **anon public** selon l'ancienneté du projet) dans **`js/supabase-config.js`**. Ne jamais y mettre la clé `secret` / `service_role`.
+3. Toujours dans le SQL Editor, coller et lancer `supabase/agenda-2026-2027.sql` : il remplit l'agenda avec les dates de la feuille de route 2026-2027 (version 20) à partir du 19 décembre 2026. Les dates encore inconnues (concert de printemps, festival de la Délégation…) sont à ajouter dans l'appli dès qu'elles sont fixées.
+4. **Project Settings > API** (ou bouton **Connect**) : copier la **Project URL** et la clé publique (**publishable**, ou **anon public** selon l'ancienneté du projet) dans **`js/supabase-config.js`**. Ne jamais y mettre la clé `secret` / `service_role`.
 
 ### 2. Brancher la connexion Google
 

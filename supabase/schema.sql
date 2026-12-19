@@ -143,7 +143,10 @@ create table if not exists public.medailles (
 -- Types de dates : sorties détaillées (concert, cérémonie patriotique, animation) pour le code couleur.
 alter table public.seances drop constraint if exists seances_type_check;
 alter table public.seances add constraint seances_type_check
-  check (type in ('repetition', 'pupitre', 'generale', 'concert', 'ceremonie', 'animation', 'sortie'));
+  check (type in ('repetition', 'defile', 'pupitre', 'generale', 'concert', 'ceremonie', 'animation', 'sortie', 'vie_asso', 'repos'));
+alter table public.seances add column if not exists a_apporter text not null default '';
+-- Statut vide = acquis ; sinon ce qui reste incertain (« à confirmer », « horaire inconnu »…).
+alter table public.seances add column if not exists statut text not null default '';
 
 -- Anniversaire : jour et mois seulement (pas l'année), renseigné librement par le musicien.
 alter table public.profils add column if not exists anniv_jour int check (anniv_jour between 1 and 31);
