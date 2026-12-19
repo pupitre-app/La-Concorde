@@ -1,0 +1,7 @@
+[
+  {
+    "origin": ["https://REMPLACER-PAR-L-ADRESSE-DE-L-APPLI"],
+    "method": ["GET"],
+    "maxAgeSeconds": 3600
+  }
+]

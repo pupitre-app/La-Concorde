@@ -1,0 +1,52 @@
+rules_version = '2';
+
+// Règles de la base Firestore de l'appli La Concorde.
+// À coller dans : Console Firebase > Firestore Database > Règles > Publier.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() { return request.auth != null; }
+    function aUnProfil() { return exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function moi() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function valide() { return connecte() && aUnProfil() && moi().status == 'approved'; }
+    function bureau() { return valide() && moi().role == 'admin'; }
+
+    // Comptes : chacun crée sa propre demande, en attente, sans droits.
+    // Seul le bureau valide, attribue les pupitres et retire les accès.
+    match /users/{uid} {
+      allow read: if (connecte() && request.auth.uid == uid) || bureau();
+      allow create: if connecte() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['nom', 'email', 'photoURL', 'status', 'role', 'pupitres', 'createdAt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.role == 'musicien'
+        && request.resource.data.pupitres.size() == 0;
+      allow update, delete: if bureau();
+    }
+
+    match /pupitres/{id} {
+      allow read: if valide();
+      allow write: if bureau();
+    }
+
+    match /carnets/{id} {
+      allow read: if valide();
+      allow write: if bureau();
+    }
+
+    // Un musicien ne voit que les parties de ses pupitres.
+    match /partitions/{id} {
+      allow read: if bureau() || (valide() && resource.data.pupitreId in moi().pupitres);
+      allow write: if bureau();
+    }
+
+    match /programmes/{id} {
+      allow read: if bureau() || (valide() && resource.data.publie == true);
+      allow write: if bureau();
+    }
+
+    match /infos/{id} {
+      allow read: if valide();
+      allow write: if bureau();
+    }
+  }
+}

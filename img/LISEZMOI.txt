@@ -1,0 +1,6 @@
+Déposer ici les deux images de l'appli :
+
+- logo.png       : le logo de La Concorde (de préférence carré, fond transparent ou clair)
+- orchestre.jpg  : une photo de l'orchestre en bonne qualité (format paysage, 1600 px de large environ)
+
+Tant qu'elles ne sont pas là, l'appli affiche un « C » à la place du logo et un fond bleu nuit à la place de la photo.
