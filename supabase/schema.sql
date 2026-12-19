@@ -65,7 +65,7 @@ alter table public.profils add column if not exists fonction text not null defau
 alter table public.profils add column if not exists droits text[] not null default '{}';
 alter table public.profils drop constraint if exists profils_droits_check;
 alter table public.profils add constraint profils_droits_check
-  check (droits <@ array['membres', 'agenda', 'partitions', 'programmes', 'infos']::text[]);
+  check (droits <@ array['membres', 'agenda', 'partitions', 'programmes', 'infos', 'presences', 'materiel']::text[]);
 
 -- Agenda : répétitions, répétitions de pupitre, générales et sorties.
 -- L'harmonie est convoquée à chaque répétition ; les instruments d'ordonnance s'y ajoutent
@@ -83,6 +83,46 @@ create table if not exists public.seances (
   tenue       text not null default '',
   remarques   text not null default ''
 );
+
+-- Réponses des musiciens : présent, absent ou peut-être, date par date.
+create table if not exists public.reponses (
+  seance_id  uuid not null references public.seances on delete cascade,
+  profil_id  uuid not null references public.profils on delete cascade,
+  reponse    text not null check (reponse in ('oui', 'non', 'peut_etre')),
+  maj_le     timestamptz not null default now(),
+  primary key (seance_id, profil_id)
+);
+
+-- Pointage des présences, fait par le bureau.
+create table if not exists public.presences (
+  seance_id  uuid not null references public.seances on delete cascade,
+  profil_id  uuid not null references public.profils on delete cascade,
+  present    boolean not null default true,
+  primary key (seance_id, profil_id)
+);
+
+-- Inventaire : instruments, tenues et autre matériel de l'association.
+create table if not exists public.materiel (
+  id         uuid primary key default gen_random_uuid(),
+  categorie  text not null default 'instrument' check (categorie in ('instrument', 'tenue', 'autre')),
+  nom        text not null,
+  reference  text not null default '',
+  taille     text not null default '',
+  etat       text not null default '',
+  remarques  text not null default '',
+  cree_le    timestamptz not null default now()
+);
+
+-- Prêts : qui a quoi, depuis quand ; « fin » remplie au retour. L'historique est conservé.
+create table if not exists public.prets (
+  id           uuid primary key default gen_random_uuid(),
+  materiel_id  uuid not null references public.materiel on delete cascade,
+  profil_id    uuid not null references public.profils on delete restrict,
+  debut        date not null default current_date,
+  fin          date,
+  remarques    text not null default ''
+);
+create unique index if not exists un_seul_pret_en_cours on public.prets (materiel_id) where fin is null;
 
 -- ---------- Création automatique de la demande à la première connexion ----------
 
@@ -161,6 +201,41 @@ alter table public.partitions enable row level security;
 alter table public.programmes enable row level security;
 alter table public.infos      enable row level security;
 alter table public.seances    enable row level security;
+alter table public.reponses   enable row level security;
+alter table public.presences  enable row level security;
+alter table public.materiel   enable row level security;
+alter table public.prets      enable row level security;
+
+-- Réponses : chacun répond pour lui-même ; le bureau (agenda ou présences) voit tout.
+drop policy if exists "reponses lire"     on public.reponses;
+drop policy if exists "reponses repondre" on public.reponses;
+drop policy if exists "reponses changer"  on public.reponses;
+drop policy if exists "reponses retirer"  on public.reponses;
+create policy "reponses lire"     on public.reponses for select to authenticated
+  using (profil_id = auth.uid() or public.a_droit('agenda') or public.a_droit('presences'));
+create policy "reponses repondre" on public.reponses for insert to authenticated with check (profil_id = auth.uid() and public.est_valide());
+create policy "reponses changer"  on public.reponses for update to authenticated using (profil_id = auth.uid() and public.est_valide()) with check (profil_id = auth.uid());
+create policy "reponses retirer"  on public.reponses for delete to authenticated using (profil_id = auth.uid());
+
+-- Présences : pointées par qui a le droit ; chacun peut voir les siennes.
+drop policy if exists "presences lire"   on public.presences;
+drop policy if exists "presences bureau" on public.presences;
+create policy "presences lire"   on public.presences for select to authenticated using (profil_id = auth.uid() or public.a_droit('presences'));
+create policy "presences bureau" on public.presences for all    to authenticated using (public.a_droit('presences')) with check (public.a_droit('presences'));
+
+-- Matériel et prêts : gérés par qui a le droit ; chacun voit ce qu'on lui a prêté.
+drop policy if exists "materiel lire"   on public.materiel;
+drop policy if exists "materiel bureau" on public.materiel;
+create policy "materiel lire"   on public.materiel for select to authenticated using (
+  public.a_droit('materiel')
+  or exists (select 1 from public.prets p where p.materiel_id = materiel.id and p.profil_id = auth.uid() and p.fin is null)
+);
+create policy "materiel bureau" on public.materiel for all to authenticated using (public.a_droit('materiel')) with check (public.a_droit('materiel'));
+
+drop policy if exists "prets lire"   on public.prets;
+drop policy if exists "prets bureau" on public.prets;
+create policy "prets lire"   on public.prets for select to authenticated using (profil_id = auth.uid() or public.a_droit('materiel'));
+create policy "prets bureau" on public.prets for all    to authenticated using (public.a_droit('materiel')) with check (public.a_droit('materiel'));
 
 drop policy if exists "seances lire"   on public.seances;
 drop policy if exists "seances bureau" on public.seances;
@@ -171,7 +246,9 @@ create policy "seances bureau" on public.seances for all    to authenticated usi
 drop policy if exists "profils lire"      on public.profils;
 drop policy if exists "profils modifier"  on public.profils;
 drop policy if exists "profils supprimer" on public.profils;
-create policy "profils lire"      on public.profils for select to authenticated using (id = auth.uid() or public.a_droit('membres'));
+create policy "profils lire"      on public.profils for select to authenticated using (
+  id = auth.uid() or public.a_droit('membres') or public.a_droit('agenda') or public.a_droit('presences') or public.a_droit('materiel')
+);
 create policy "profils modifier"  on public.profils for update to authenticated using (public.a_droit('membres')) with check (public.a_droit('membres'));
 create policy "profils supprimer" on public.profils for delete to authenticated using (public.est_bureau());
 

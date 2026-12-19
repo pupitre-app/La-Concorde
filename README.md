@@ -10,8 +10,11 @@ Appli web privée (installable sur le téléphone) pour les musiciens et bénév
   - les instruments d'ordonnance s'y ajoutent quand la case « Instruments d'ordonnance attendus » est cochée (exercice de défilé, par exemple) ;
   - une générale ou une sortie convoque tout le monde ; une répétition de pupitre, les pupitres cochés.
   La prochaine date qui le concerne s'affiche en haut de l'accueil.
+- **Réponses aux dates** : sur chaque date où il est attendu, le musicien répond « Je viens », « Peut-être » ou « Absent ». Le bureau voit le bilan date par date : qui vient, qui hésite, qui est absent, qui n'a pas répondu, avec les pupitres.
+- **Pointage des présences** : la personne chargée du pointage ouvre la date, et touche les noms des présents (un clic par personne). L'appli calcule l'assiduité de chacun depuis le 1er septembre (présences / convocations).
+- **Matériel et prêts** : inventaire des instruments, tenues et autre matériel (n° de série, taille, état), prêt à un musicien en un clic, retour daté, historique conservé. Chaque musicien voit dans « Mon compte » ce qui lui est prêté.
 - **Programmes** de concert avec l'ordre des morceaux, **infos pratiques**.
-- **Fonctions et droits** : chaque compte peut porter sa fonction (Président, Trésorier adjoint, Bibliothécaire…) et des droits choisis un par un : valider les demandes et gérer les musiciens, gérer l'agenda, déposer les partitions, écrire les programmes, écrire les infos pratiques. Un **administrateur** a tous les droits ; seul un administrateur peut donner ou retirer des droits.
+- **Fonctions et droits** : chaque compte peut porter sa fonction (Président, Trésorier adjoint, Bibliothécaire…) et des droits choisis un par un : valider les demandes et gérer les musiciens, gérer l'agenda, déposer les partitions, écrire les programmes, écrire les infos pratiques, pointer les présences, gérer le matériel et les prêts. Un **administrateur** a tous les droits ; seul un administrateur peut donner ou retirer des droits.
 - **Espace bureau** : chacun n'y voit que les onglets correspondant à ses droits.
 - Liens vers Facebook et Instagram.
 

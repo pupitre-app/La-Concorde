@@ -93,6 +93,8 @@ const DROITS = {
   partitions: 'Déposer les partitions, gérer pupitres et carnets',
   programmes: 'Écrire les programmes',
   infos: 'Écrire les infos pratiques',
+  presences: 'Pointer les présences',
+  materiel: 'Gérer le matériel et les prêts',
 };
 const aDroit = (d) => estBureau() || (estValide() && (etat.profil?.droits || []).includes(d));
 const accesBureau = () => estBureau() || (estValide() && (etat.profil?.droits || []).length > 0);
@@ -245,13 +247,14 @@ function vueAccueil() {
   img.src = ASSO.photo;
 
   // Prochaine date qui concerne ce musicien, mise en avant en haut de l'accueil.
-  chargerSeances().then((liste) => {
+  Promise.all([chargerSeances(), mesReponses()]).then(([liste, reponses]) => {
     const s = liste.find((x) => concerne(x));
     const el = document.getElementById('prochaine');
     if (!s || !el) return;
     const ordonnance = (etat.profil.famille === 'ordonnance' || etat.profil.famille === 'les_deux') && s.type === 'repetition' && s.ordonnance;
     el.innerHTML = `${icone('agenda', 22, '#E2C277')}<span><span class="eyebrow">${ordonnance ? "Instruments d'ordonnance : vous êtes attendus" : 'Votre prochaine date'}</span>
-      <strong>${esc(s.titre || TYPES[s.type])}</strong><span>${esc(dateLongue(s.jour))}${s.heure ? ' · ' + esc(s.heure) : ''}${s.lieu ? ' · ' + esc(s.lieu) : ''}</span></span>`;
+      <strong>${esc(s.titre || TYPES[s.type])}</strong><span>${esc(dateLongue(s.jour))}${s.heure ? ' · ' + esc(s.heure) : ''}${s.lieu ? ' · ' + esc(s.lieu) : ''}</span>
+      <span class="a-repondre">${reponses[s.id] ? `Votre réponse : ${esc(REPONSES[reponses[s.id]])}` : 'Pas encore répondu : dites si vous venez'}</span></span>`;
     el.hidden = false;
   }).catch(() => {});
 
@@ -273,6 +276,8 @@ const TYPES = {
 const FAMILLES = { harmonie: 'Harmonie', ordonnance: "Instruments d'ordonnance", les_deux: "Harmonie et instruments d'ordonnance" };
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
 const dateLongue = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const dateCourte = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR');
+const ajouterJours = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('sv-SE'); };
 const moisAnnee = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
 
 // Qui est convoqué : l'harmonie à chaque répétition, les instruments d'ordonnance quand ils sont
@@ -296,7 +301,14 @@ async function chargerSeances() {
   return liste.sort((x, y) => x.jour.localeCompare(y.jour) || String(x.heure).localeCompare(String(y.heure)));
 }
 
-function carteSeance(s, { bureau = false } = {}) {
+const REPONSES = { oui: 'Je viens', peut_etre: 'Peut-être', non: 'Absent' };
+
+function boutonsReponse(s, actuelle) {
+  return `<div class="reponses" role="group" aria-label="Votre réponse">${Object.entries(REPONSES).map(([k, v]) =>
+    `<button class="rep rep-${k}" data-rep="${k}" data-seance="${esc(s.id)}" aria-pressed="${actuelle === k}">${v}</button>`).join('')}</div>`;
+}
+
+function carteSeance(s, { bureau = false, reponse = null, extra = '' } = {}) {
   const pourMoi = concerne(s);
   const morceaux = (s.morceaux || []).filter(Boolean);
   const plein = s.type === 'sortie' || s.type === 'generale';
@@ -313,24 +325,49 @@ function carteSeance(s, { bureau = false } = {}) {
     ${s.tenue ? `<div class="meta">Tenue : ${esc(s.tenue)}</div>` : ''}
     ${morceaux.length ? `<div class="meta">Au programme :</div><ol class="morceaux">${morceaux.map((m) => `<li>${esc(m)}</li>`).join('')}</ol>` : ''}
     ${s.remarques ? `<div class="prose meta">${esc(s.remarques)}</div>` : ''}
+    ${!bureau && pourMoi ? boutonsReponse(s, reponse) : ''}
+    ${extra}
   </div>`;
+}
+
+async function mesReponses() {
+  const lignes = ok(await sb.from('reponses').select('seance_id, reponse').eq('profil_id', etat.user.id));
+  return Object.fromEntries(lignes.map((r) => [r.seance_id, r.reponse]));
+}
+
+// Branche les boutons « Je viens / Peut-être / Absent » d'une page.
+function brancherReponses(racine) {
+  racine.querySelectorAll('[data-rep]').forEach((b) => b.onclick = async () => {
+    const groupe = b.closest('.reponses');
+    groupe.querySelectorAll('[data-rep]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    try {
+      ok(await sb.from('reponses').upsert(
+        { seance_id: b.dataset.seance, profil_id: etat.user.id, reponse: b.dataset.rep, maj_le: new Date().toISOString() },
+        { onConflict: 'seance_id,profil_id' },
+      ));
+      toast('Réponse enregistrée, merci !');
+    } catch (e) { erreur(e); b.setAttribute('aria-pressed', 'false'); }
+  });
 }
 
 async function vueAgenda() {
   app.innerHTML = page('Agenda', '<div class="empty">Chargement…</div>');
   let liste = [];
-  try { liste = await chargerSeances(); } catch (e) { erreur(e); }
+  let reponses = {};
+  try { [liste, reponses] = await Promise.all([chargerSeances(), mesReponses()]); } catch (e) { erreur(e); }
   let mois = '';
   const blocs = liste.map((s) => {
     const m = moisAnnee(s.jour);
     const titre = m !== mois ? `<div class="section-title">${esc(m)}</div>` : '';
     mois = m;
-    return titre + carteSeance(s);
+    return titre + carteSeance(s, { reponse: reponses[s.id] });
   }).join('');
   const google = ASSO.agendaEmbed
     ? `<a class="btn btn-ghost" href="${esc(ASSO.agendaEmbed.replace('/embed?', '/r?'))}" target="_blank" rel="noopener">Ouvrir aussi le Google Agenda ${icone('externe', 14)}</a>`
     : '';
-  app.querySelector('.content').innerHTML = (blocs || '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
+  const zone = app.querySelector('.content');
+  zone.innerHTML = (blocs ? '<p class="hint">Indiquez pour chaque date si vous venez : le bureau sait ainsi qui sera là.</p>' + blocs : '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
+  brancherReponses(zone);
 }
 
 // ---------------------------------------------------------------- partitions
@@ -446,14 +483,25 @@ function vueCompte() {
     ${p.fonction ? `<div class="meta">${esc(p.fonction)}</div>` : ''}
     ${estBureau() ? '<div class="meta">Administrateur de l\'appli</div>' : (p.droits || []).length ? `<div class="meta">Droits : ${esc(p.droits.map((d) => DROITS[d]).join(', '))}</div>` : ''}
   </div>
+  <div class="section-title">Matériel qui m'est prêté</div>
+  <div id="mon-materiel"><div class="meta">Chargement…</div></div>
   <button class="btn btn-ghost" id="btn-sortir">Se déconnecter</button>`);
   document.getElementById('btn-sortir').onclick = deconnexion;
+  sb.from('prets').select('debut, materiel(nom, reference, taille, categorie)').eq('profil_id', etat.user.id).is('fin', null).then((res) => {
+    const zone = document.getElementById('mon-materiel');
+    if (!zone) return;
+    const liste = res.error ? [] : res.data.filter((x) => x.materiel);
+    zone.innerHTML = liste.length
+      ? `<div class="card">${liste.map((x) => `<div class="row"><span>${esc(x.materiel.nom)}${x.materiel.reference ? ' · n° ' + esc(x.materiel.reference) : ''}${x.materiel.taille ? ' · taille ' + esc(x.materiel.taille) : ''}</span><span class="meta">depuis le ${esc(dateCourte(x.debut))}</span></div>`).join('')}</div>`
+      : '<div class="meta" style="padding:0 4px">Aucun.</div>';
+  });
 }
 
 // ================================================================ ESPACE BUREAU
 const ONGLETS = [
   ['demandes', 'Demandes', 'membres'], ['agenda', 'Agenda', 'agenda'], ['musiciens', 'Musiciens', 'membres'],
   ['partitions', 'Partitions', 'partitions'], ['programmes', 'Programmes', 'programmes'],
+  ['presences', 'Présences', 'presences'], ['materiel', 'Matériel', 'materiel'],
   ['infos', 'Infos pratiques', 'infos'], ['pupitres', 'Pupitres et carnets', 'partitions'],
 ];
 
@@ -482,7 +530,7 @@ async function vueBureau() {
   const zone = document.getElementById('bureau');
   try {
     await chargerReferentiels();
-    await ({ demandes: bDemandes, agenda: bAgenda, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
+    await ({ demandes: bDemandes, agenda: bAgenda, presences: bPresences, materiel: bMateriel, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
   } catch (e) { erreur(e); zone.innerHTML = '<div class="empty">Impossible de charger cette partie.</div>'; }
 }
 
@@ -513,8 +561,33 @@ async function bDemandes(zone) {
 }
 
 // ---- agenda
+async function chargerMusiciens() {
+  return ok(await sb.from('profils').select('id, nom, pupitres, famille, statut').eq('statut', 'valide').order('nom'));
+}
+
+const nomsAvecPupitre = (liste) => liste.map((p) => `${esc(p.nom)}${(p.pupitres || []).length ? ` <span class="meta">(${esc(p.pupitres.map(nomPupitre).join(', '))})</span>` : ''}`).join('<br>') || '<span class="meta">Personne</span>';
+
+function bilanReponses(s, musiciens, reponses) {
+  const convoques = musiciens.filter((m) => concerne(s, m));
+  const rep = (m) => reponses.find((r) => r.seance_id === s.id && r.profil_id === m.id)?.reponse;
+  const groupes = { oui: [], peut_etre: [], non: [], sans: [] };
+  convoques.forEach((m) => groupes[rep(m) || 'sans'].push(m));
+  musiciens.filter((m) => !concerne(s, m) && rep(m) === 'oui').forEach((m) => groupes.oui.push(m));
+  return `<details class="bilan"><summary><strong>${groupes.oui.length}</strong> viennent · <strong>${groupes.peut_etre.length}</strong> peut-être · <strong>${groupes.non.length}</strong> absents · <strong>${groupes.sans.length}</strong> sans réponse</summary>
+    <div class="bilan-grille">
+      <div><div class="section-title">Viennent</div>${nomsAvecPupitre(groupes.oui)}</div>
+      <div><div class="section-title">Peut-être</div>${nomsAvecPupitre(groupes.peut_etre)}</div>
+      <div><div class="section-title">Absents</div>${nomsAvecPupitre(groupes.non)}</div>
+      <div><div class="section-title">Sans réponse</div>${nomsAvecPupitre(groupes.sans)}</div>
+    </div></details>`;
+}
+
 async function bAgenda(zone) {
   const liste = await chargerSeances();
+  const [musiciens, reponses] = await Promise.all([
+    chargerMusiciens(),
+    liste.length ? sb.from('reponses').select('seance_id, profil_id, reponse').in('seance_id', liste.map((s) => s.id)).then(ok) : [],
+  ]);
   const options = Object.entries(TYPES).map(([k, v]) => [k, v]);
   const formulaire = (s = {}) => `<form class="card stack" data-id="${esc(s.id || '')}">
     <h2>${s.id ? 'Modifier' : 'Nouvelle date'}</h2>
@@ -534,7 +607,7 @@ async function bAgenda(zone) {
     <div class="btns"><button class="btn btn-primary" type="submit">Enregistrer</button>${s.id ? '<button class="btn btn-danger" type="button" data-suppr>Supprimer</button>' : ''}</div>
   </form>`;
   zone.innerHTML = formulaire() + (liste.length ? `<div class="section-title">Dates à venir</div>` + liste.map((s) => `
-    <div class="stack">${carteSeance(s, { bureau: true })}<details class="card"><summary>Modifier cette date</summary>${formulaire(s)}</details></div>`).join('') : '');
+    <div class="stack">${carteSeance(s, { bureau: true, extra: bilanReponses(s, musiciens, reponses) })}<details class="card"><summary>Modifier cette date</summary>${formulaire(s)}</details></div>`).join('') : '');
 
   zone.querySelectorAll('form').forEach((f) => {
     const el = f.elements;
@@ -561,6 +634,159 @@ async function bAgenda(zone) {
     if (suppr) suppr.onclick = async () => {
       if (!confirm('Supprimer cette date ?')) return;
       try { ok(await sb.from('seances').delete().eq('id', f.dataset.id)); toast('Date supprimée.'); vueBureau(); } catch (e) { erreur(e); }
+    };
+  });
+}
+
+// ---- présences
+function debutSaison() {
+  const d = new Date();
+  const annee = d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1; // la saison commence en septembre
+  return `${annee}-09-01`;
+}
+
+async function bPresences(zone) {
+  const seances = ok(await sb.from('seances').select('*').gte('jour', ajouterJours(-60)).lte('jour', ajouterJours(7)).order('jour', { ascending: false }));
+  if (!seances.length) { zone.innerHTML = '<div class="empty">Aucune date récente dans l\'agenda.</div>'; return; }
+  const auj = aujourdhui();
+  if (!seances.some((s) => s.id === etat.seancePointee)) {
+    etat.seancePointee = (seances.find((s) => s.jour <= auj) || seances[seances.length - 1]).id;
+  }
+  const s = seances.find((x) => x.id === etat.seancePointee);
+  const [musiciens, presences, reponses] = await Promise.all([
+    chargerMusiciens(),
+    sb.from('presences').select('profil_id, present').eq('seance_id', s.id).then(ok),
+    sb.from('reponses').select('profil_id, reponse').eq('seance_id', s.id).then(ok),
+  ]);
+  const presents = new Set(presences.filter((p) => p.present).map((p) => p.profil_id));
+  const annonce = Object.fromEntries(reponses.map((r) => [r.profil_id, r.reponse]));
+  const convoques = musiciens.filter((m) => concerne(s, m));
+  const autres = musiciens.filter((m) => !concerne(s, m));
+  const ligne = (m) => `<button class="pointage" data-profil="${esc(m.id)}" aria-pressed="${presents.has(m.id)}">
+      <span class="coche" aria-hidden="true"></span>
+      <span class="row-main"><span class="part-title">${esc(m.nom)}</span><span class="meta"> ${esc((m.pupitres || []).map(nomPupitre).join(', '))}</span></span>
+      ${annonce[m.id] ? `<span class="meta">${esc(REPONSES[annonce[m.id]])}</span>` : ''}
+    </button>`;
+
+  zone.innerHTML = `<label class="field">Date<select id="choix-seance">${seances.map((x) => `<option value="${esc(x.id)}" ${x.id === s.id ? 'selected' : ''}>${esc(dateCourte(x.jour))} · ${esc(x.titre || TYPES[x.type])}</option>`).join('')}</select></label>
+    <div class="card"><div class="row"><div class="row-main"><h2>${esc(s.titre || TYPES[s.type])}</h2><div class="meta">${esc(dateLongue(s.jour))} · ${esc(convocation(s))}</div></div>
+      <span class="statut oui" id="compteur">${[...presents].filter((id) => convoques.some((m) => m.id === id)).length} / ${convoques.length}</span></div></div>
+    <p class="hint">Touchez un nom pour le pointer présent ; touchez à nouveau pour annuler.</p>
+    <div class="stack" id="liste-pointage">${convoques.map(ligne).join('') || '<div class="meta">Aucun musicien convoqué.</div>'}</div>
+    ${autres.length ? `<details class="card"><summary>Autres musiciens (non convoqués)</summary><div class="stack" style="margin-top:10px">${autres.map(ligne).join('')}</div></details>` : ''}
+    <div class="section-title">Assiduité depuis le ${esc(dateCourte(debutSaison()))}</div>
+    <div id="assiduite"><div class="meta">Calcul…</div></div>`;
+
+  document.getElementById('choix-seance').onchange = (e) => { etat.seancePointee = e.target.value; vueBureau(); };
+  const compteur = document.getElementById('compteur');
+  zone.querySelectorAll('[data-profil]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.profil;
+    const devient = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', String(devient));
+    try {
+      if (devient) ok(await sb.from('presences').upsert({ seance_id: s.id, profil_id: id, present: true }, { onConflict: 'seance_id,profil_id' }));
+      else ok(await sb.from('presences').delete().eq('seance_id', s.id).eq('profil_id', id));
+      if (devient) presents.add(id); else presents.delete(id);
+      compteur.textContent = `${[...presents].filter((x) => convoques.some((m) => m.id === x)).length} / ${convoques.length}`;
+      calculerAssiduite();
+    } catch (e) { erreur(e); b.setAttribute('aria-pressed', String(!devient)); }
+  });
+
+  // Assiduité : présences / convocations, sur les dates passées de la saison.
+  const calculerAssiduite = async () => { try {
+    const passees = ok(await sb.from('seances').select('*').gte('jour', debutSaison()).lte('jour', auj));
+    const toutes = passees.length ? ok(await sb.from('presences').select('seance_id, profil_id').in('seance_id', passees.map((x) => x.id)).eq('present', true)) : [];
+    const lignes = musiciens.map((m) => {
+      const conv = passees.filter((x) => concerne(x, m));
+      const pres = conv.filter((x) => toutes.some((p) => p.seance_id === x.id && p.profil_id === m.id)).length;
+      return { m, conv: conv.length, pres };
+    }).filter((l) => l.conv > 0).sort((a, b) => a.pres / a.conv - b.pres / b.conv);
+    document.getElementById('assiduite').innerHTML = lignes.length
+      ? `<div class="card"><div class="tableau" role="table">${lignes.map((l) => `<div class="row" role="row"><span role="cell">${esc(l.m.nom)}</span><span class="meta" role="cell">${l.pres} / ${l.conv} · ${Math.round((100 * l.pres) / l.conv)} %</span></div>`).join('')}</div></div>`
+      : '<div class="meta">Pas encore de date passée cette saison.</div>';
+  } catch (e) { erreur(e); } };
+  calculerAssiduite();
+}
+
+// ---- matériel et prêts
+const CATEGORIES = { instrument: 'Instruments', tenue: 'Tenues', autre: 'Autre matériel' };
+
+async function bMateriel(zone) {
+  const [materiel, prets, musiciens] = await Promise.all([
+    sb.from('materiel').select('*').order('nom').then(ok),
+    sb.from('prets').select('*').order('debut', { ascending: false }).then(ok),
+    chargerMusiciens(),
+  ]);
+  const tousLesNoms = ok(await sb.from('profils').select('id, nom'));
+  const nomMusicien = (id) => tousLesNoms.find((m) => m.id === id)?.nom ?? 'compte supprimé';
+  const enCours = (id) => prets.find((p) => p.materiel_id === id && !p.fin);
+  const optionsMusiciens = musiciens.map((m) => `<option value="${esc(m.id)}">${esc(m.nom)}</option>`).join('');
+  const champs = (x = {}) => `
+    <label class="field">Catégorie<select name="categorie">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${k === (x.categorie || 'instrument') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="field">Désignation (ex. « Tuba Yamaha YBB-321 », « Veste de concert »)<input type="text" name="nom" required value="${esc(x.nom || '')}"></label>
+    <div class="row">
+      <label class="field" style="flex:1;min-width:140px">N° de série / inventaire<input type="text" name="reference" value="${esc(x.reference || '')}"></label>
+      <label class="field" style="flex:1;min-width:100px">Taille<input type="text" name="taille" value="${esc(x.taille || '')}"></label>
+    </div>
+    <label class="field">État<input type="text" name="etat" value="${esc(x.etat || '')}" placeholder="ex. bon état, à réviser"></label>
+    <label class="field">Remarques<textarea name="remarques" style="min-height:60px">${esc(x.remarques || '')}</textarea></label>`;
+  const preteA = materiel.filter((x) => enCours(x.id)).length;
+
+  zone.innerHTML = `<details class="card"><summary>Ajouter du matériel</summary><form class="stack" id="ajout-materiel" style="margin-top:12px">${champs()}<button class="btn btn-primary" type="submit">Ajouter à l'inventaire</button></form></details>
+    <p class="hint">${materiel.length} élément${materiel.length > 1 ? 's' : ''} à l'inventaire, dont ${preteA} prêté${preteA > 1 ? 's' : ''}.</p>
+    ${Object.entries(CATEGORIES).map(([cat, titre]) => {
+      const items = materiel.filter((x) => x.categorie === cat);
+      if (!items.length) return '';
+      return `<div class="section-title">${titre}</div>` + items.map((x) => {
+        const pret = enCours(x.id);
+        const histo = prets.filter((p) => p.materiel_id === x.id);
+        return `<div class="card stack" data-materiel="${esc(x.id)}">
+          <div class="row"><div class="row-main"><div class="part-title">${esc(x.nom)}</div>
+            <div class="meta">${[x.reference && 'n° ' + x.reference, x.taille && 'taille ' + x.taille, x.etat].filter(Boolean).map(esc).join(' · ')}</div></div>
+            <span class="statut ${pret ? 'oui' : 'non'}">${pret ? 'Prêté' : 'Disponible'}</span></div>
+          ${pret
+            ? `<div class="row"><span>À <strong>${esc(nomMusicien(pret.profil_id))}</strong> depuis le ${esc(dateCourte(pret.debut))}</span>
+                 <button class="btn btn-ghost" data-retour="${esc(pret.id)}">Rendu aujourd'hui</button></div>`
+            : `<form class="row" data-preter style="align-items:flex-end">
+                 <label class="field" style="flex:2;min-width:160px">Prêter à<select name="profil" required><option value="">Choisir…</option>${optionsMusiciens}</select></label>
+                 <label class="field" style="flex:1;min-width:130px">Depuis le<input type="date" name="debut" value="${aujourdhui()}" required></label>
+                 <button class="btn btn-primary" type="submit">Prêter</button></form>`}
+          <details><summary class="meta">Historique et modification</summary>
+            <div class="stack" style="margin-top:10px">
+              ${histo.length ? histo.map((p) => `<div class="meta">${esc(nomMusicien(p.profil_id))} : du ${esc(dateCourte(p.debut))}${p.fin ? ' au ' + esc(dateCourte(p.fin)) : ' (en cours)'}</div>`).join('') : '<div class="meta">Jamais prêté.</div>'}
+              <form class="stack" data-modifier>${champs(x)}<div class="btns"><button class="btn btn-primary" type="submit">Enregistrer</button><button class="btn btn-danger" type="button" data-suppr>Supprimer de l'inventaire</button></div></form>
+            </div></details>
+        </div>`;
+      }).join('');
+    }).join('') || '<div class="empty">Inventaire vide pour l\'instant.</div>'}`;
+
+  const lire = (f) => ({
+    categorie: f.elements.categorie.value, nom: f.elements.nom.value.trim(), reference: f.elements.reference.value.trim(),
+    taille: f.elements.taille.value.trim(), etat: f.elements.etat.value.trim(), remarques: f.elements.remarques.value.trim(),
+  });
+  document.getElementById('ajout-materiel').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { ok(await sb.from('materiel').insert(lire(ev.target))); toast('Ajouté à l\'inventaire.'); vueBureau(); } catch (e) { erreur(e); }
+  };
+  zone.querySelectorAll('[data-materiel]').forEach((carte) => {
+    const id = carte.dataset.materiel;
+    const preter = carte.querySelector('[data-preter]');
+    if (preter) preter.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try { ok(await sb.from('prets').insert({ materiel_id: id, profil_id: preter.elements.profil.value, debut: preter.elements.debut.value })); toast('Prêt enregistré.'); vueBureau(); } catch (e) { erreur(e); }
+    };
+    const retour = carte.querySelector('[data-retour]');
+    if (retour) retour.onclick = async () => {
+      try { ok(await sb.from('prets').update({ fin: aujourdhui() }).eq('id', retour.dataset.retour)); toast('Retour enregistré.'); vueBureau(); } catch (e) { erreur(e); }
+    };
+    const modif = carte.querySelector('[data-modifier]');
+    modif.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try { ok(await sb.from('materiel').update(lire(modif)).eq('id', id)); toast('Enregistré.'); vueBureau(); } catch (e) { erreur(e); }
+    };
+    modif.querySelector('[data-suppr]').onclick = async () => {
+      if (!confirm('Supprimer cet élément et tout son historique de prêts ?')) return;
+      try { ok(await sb.from('materiel').delete().eq('id', id)); toast('Supprimé.'); vueBureau(); } catch (e) { erreur(e); }
     };
   });
 }
