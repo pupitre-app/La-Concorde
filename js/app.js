@@ -95,6 +95,7 @@ const DROITS = {
   infos: 'Écrire les infos pratiques',
   presences: 'Pointer les présences',
   materiel: 'Gérer le matériel et les prêts',
+  medailles: 'Suivre les médailles',
 };
 const aDroit = (d) => estBureau() || (estValide() && (etat.profil?.droits || []).includes(d));
 const accesBureau = () => estBureau() || (estValide() && (etat.profil?.droits || []).length > 0);
@@ -483,10 +484,24 @@ function vueCompte() {
     ${p.fonction ? `<div class="meta">${esc(p.fonction)}</div>` : ''}
     ${estBureau() ? '<div class="meta">Administrateur de l\'appli</div>' : (p.droits || []).length ? `<div class="meta">Droits : ${esc(p.droits.map((d) => DROITS[d]).join(', '))}</div>` : ''}
   </div>
+  <div id="mes-medailles"></div>
   <div class="section-title">Matériel qui m'est prêté</div>
   <div id="mon-materiel"><div class="meta">Chargement…</div></div>
   <button class="btn btn-ghost" id="btn-sortir">Se déconnecter</button>`);
   document.getElementById('btn-sortir').onclick = deconnexion;
+  Promise.all([
+    sb.from('anciennete').select('*').eq('profil_id', etat.user.id).maybeSingle().then(ok),
+    sb.from('medailles').select('*').eq('profil_id', etat.user.id).then(ok),
+  ]).then(([anc, meds]) => {
+    const zone = document.getElementById('mes-medailles');
+    if (!zone || (!anc?.debut && !meds.length)) return;
+    const b = bilanMedailles(anc, meds);
+    zone.innerHTML = `<div class="section-title">Médailles</div><div class="card">
+      ${b.anciennete !== null ? `<div>Ancienneté retenue : <strong>${b.anciennete} ans</strong> au 31 décembre ${b.annee}</div>` : ''}
+      ${b.derniere ? `<div class="meta">Dernière distinction : ${esc(b.derniere.nom)} (${esc(b.derniereAnnee)})</div>` : ''}
+      ${b.prochaine ? `<div class="meta">Prochaine : ${esc(b.prochaine.nom)}, ${b.aDemander ? 'à demander cette année' : `en ${b.anneeProchaine}`}</div>` : ''}
+    </div>`;
+  }).catch(() => {});
   sb.from('prets').select('debut, materiel(nom, reference, taille, categorie)').eq('profil_id', etat.user.id).is('fin', null).then((res) => {
     const zone = document.getElementById('mon-materiel');
     if (!zone) return;
@@ -501,7 +516,7 @@ function vueCompte() {
 const ONGLETS = [
   ['demandes', 'Demandes', 'membres'], ['agenda', 'Agenda', 'agenda'], ['musiciens', 'Musiciens', 'membres'],
   ['partitions', 'Partitions', 'partitions'], ['programmes', 'Programmes', 'programmes'],
-  ['presences', 'Présences', 'presences'], ['materiel', 'Matériel', 'materiel'],
+  ['presences', 'Présences', 'presences'], ['materiel', 'Matériel', 'materiel'], ['medailles', 'Médailles', 'medailles'],
   ['infos', 'Infos pratiques', 'infos'], ['pupitres', 'Pupitres et carnets', 'partitions'],
 ];
 
@@ -530,7 +545,7 @@ async function vueBureau() {
   const zone = document.getElementById('bureau');
   try {
     await chargerReferentiels();
-    await ({ demandes: bDemandes, agenda: bAgenda, presences: bPresences, materiel: bMateriel, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
+    await ({ demandes: bDemandes, agenda: bAgenda, presences: bPresences, materiel: bMateriel, medailles: bMedailles, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
   } catch (e) { erreur(e); zone.innerHTML = '<div class="empty">Impossible de charger cette partie.</div>'; }
 }
 
@@ -706,6 +721,116 @@ async function bPresences(zone) {
       : '<div class="meta">Pas encore de date passée cette saison.</div>';
   } catch (e) { erreur(e); } };
   calculerAssiduite();
+}
+
+// ---- médailles
+// Barème des médailles fédérales « musiciens » de la FRSM Hauts-de-France (années de présence
+// dans une société musicale fédérée). Sources : frsm-hautsdefrance.fr (pages Médailles, Étoiles
+// fédérales, Grandes médailles) et grille tarifaire FRSM 2026. À revérifier si la fédération change son barème.
+const BAREME = [
+  { code: 'f5', ans: 5, nom: 'Médaille argentée' },
+  { code: 'f10', ans: 10, nom: 'Médaille dorée' },
+  { code: 'f15', ans: 15, nom: "Médaille d'honneur" },
+  { code: 'f20', ans: 20, nom: "Médaille d'honneur bronzée" },
+  { code: 'f30', ans: 30, nom: "Médaille d'honneur argentée" },
+  { code: 'f40', ans: 40, nom: "Médaille d'honneur dorée" },
+  { code: 'f50', ans: 50, nom: 'Étoile fédérale dorée' },
+  { code: 'f60', ans: 60, nom: 'Étoile fédérale dorée en cravate' },
+  { code: 'f65', ans: 65, nom: 'Grande médaille bronze en collier' },
+  { code: 'f70', ans: 70, nom: 'Grande médaille argent en collier' },
+  { code: 'f75', ans: 75, nom: 'Grande médaille or en collier' },
+];
+
+// Ancienneté comptée en années civiles : année en cours − année de début − années d'interruption.
+function bilanMedailles(anc, meds, annee = new Date().getFullYear()) {
+  const obtenues = BAREME.filter((b) => meds.some((m) => m.code === b.code));
+  const derniere = obtenues[obtenues.length - 1] || null;
+  const derniereAnnee = derniere ? meds.find((m) => m.code === derniere.code).annee : null;
+  if (!anc?.debut) return { anciennete: null, derniere, derniereAnnee, prochaine: null, annee };
+  const debut = Number(anc.debut.slice(0, 4)) + (anc.annees_retirees || 0);
+  const anciennete = annee - debut;
+  const audessus = BAREME.filter((b) => !derniere || b.ans > derniere.ans);
+  const atteintes = audessus.filter((b) => b.ans <= anciennete);
+  // Si plusieurs paliers sont atteints sans avoir été demandés, on propose le plus élevé et on signale les autres.
+  const prochaine = atteintes[atteintes.length - 1] || audessus[0] || null;
+  return {
+    anciennete, derniere, derniereAnnee, annee, prochaine,
+    aDemander: !!atteintes.length,
+    oubliees: atteintes.slice(0, -1),
+    anneeProchaine: prochaine ? debut + prochaine.ans : null,
+  };
+}
+
+async function bMedailles(zone) {
+  const [musiciens, anciennetes, medailles] = await Promise.all([
+    chargerMusiciens(),
+    sb.from('anciennete').select('*').then(ok),
+    sb.from('medailles').select('*').then(ok),
+  ]);
+  const annee = new Date().getFullYear();
+  const lignes = musiciens.map((m) => {
+    const anc = anciennetes.find((a) => a.profil_id === m.id) || null;
+    const meds = medailles.filter((x) => x.profil_id === m.id);
+    return { m, anc, meds, b: bilanMedailles(anc, meds, annee) };
+  });
+  const aDemander = lignes.filter((l) => l.b.aDemander);
+  const anProchain = lignes.filter((l) => !l.b.aDemander && l.b.anneeProchaine === annee + 1);
+  const sansDate = lignes.filter((l) => !l.anc?.debut);
+  const resume = (l) => `<div class="row"><span><strong>${esc(l.m.nom)}</strong> · ${l.b.anciennete} ans</span><span class="meta">${esc(l.b.prochaine.nom)}</span></div>
+    ${l.b.oubliees?.length ? `<div class="meta">Paliers atteints mais jamais reçus : ${esc(l.b.oubliees.map((o) => o.ans + ' ans').join(', '))}</div>` : ''}`;
+
+  zone.innerHTML = `<p class="hint">Barème des médailles fédérales « musiciens » de la FRSM Hauts-de-France. L'ancienneté est comptée en années civiles depuis l'année de début, moins les années d'interruption. Le point de départ exact retenu par la FRSM est à confirmer auprès d'elle.</p>
+    <div class="card"><h2>À demander pour ${annee}</h2>${aDemander.map(resume).join('') || '<div class="meta">Personne.</div>'}</div>
+    <div class="card"><h2>À prévoir pour ${annee + 1}</h2>${anProchain.map(resume).join('') || '<div class="meta">Personne.</div>'}</div>
+    ${sansDate.length ? `<div class="card"><h2>Date de début à renseigner</h2><div class="meta">${esc(sansDate.map((l) => l.m.nom).join(', '))}</div></div>` : ''}
+    <div class="section-title">Tous les musiciens</div>
+    ${lignes.map((l) => `<details class="card" data-profil="${esc(l.m.id)}">
+      <summary><strong>${esc(l.m.nom)}</strong> <span class="meta">${l.b.anciennete !== null ? `· ${l.b.anciennete} ans` : '· date à renseigner'}${l.b.derniere ? ` · ${esc(l.b.derniere.nom)}` : ''}</span></summary>
+      <form class="stack" data-anc style="margin-top:12px">
+        <div class="row" style="align-items:flex-end">
+          <label class="field" style="flex:2;min-width:160px">Début en société musicale<input type="date" name="debut" value="${esc(l.anc?.debut || '')}"></label>
+          <label class="field" style="flex:1;min-width:110px">Années d'interruption<input type="number" min="0" name="retirees" value="${esc(l.anc?.annees_retirees ?? 0)}"></label>
+        </div>
+        <label class="field">Remarques (autres sociétés, service militaire en musique…)<input type="text" name="remarques" value="${esc(l.anc?.remarques || '')}"></label>
+        <button class="btn btn-primary" type="submit">Enregistrer</button>
+      </form>
+      <div class="section-title">Distinctions reçues</div>
+      ${l.meds.length ? l.meds.map((x) => `<div class="row"><span>${esc(BAREME.find((b) => b.code === x.code)?.nom || x.code)} · ${esc(x.annee)}</span><button class="btn btn-danger" data-retirer-med="${esc(x.id)}">Retirer</button></div>`).join('') : '<div class="meta">Aucune enregistrée.</div>'}
+      <form class="row" data-med style="align-items:flex-end;margin-top:8px">
+        <label class="field" style="flex:2;min-width:180px">Distinction<select name="code">${BAREME.map((b) => `<option value="${b.code}" ${l.b.prochaine?.code === b.code ? 'selected' : ''}>${b.ans} ans · ${esc(b.nom)}</option>`).join('')}</select></label>
+        <label class="field" style="flex:1;min-width:90px">Année<input type="number" name="annee" value="${annee}" min="1900" max="2200" required></label>
+        <button class="btn btn-ghost" type="submit">Ajouter</button>
+      </form>
+    </details>`).join('')}`;
+
+  if (etat.medailleOuverte) zone.querySelector(`details[data-profil="${etat.medailleOuverte}"]`)?.setAttribute('open', '');
+  zone.querySelectorAll('details[data-profil]').forEach((d) => {
+    const id = d.dataset.profil;
+    d.ontoggle = () => { if (d.open) etat.medailleOuverte = id; };
+    const anc = d.querySelector('[data-anc]');
+    anc.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        ok(await sb.from('anciennete').upsert({
+          profil_id: id, debut: anc.elements.debut.value || null,
+          annees_retirees: Number(anc.elements.retirees.value) || 0, remarques: anc.elements.remarques.value.trim(),
+        }, { onConflict: 'profil_id' }));
+        toast('Enregistré.'); vueBureau();
+      } catch (e) { erreur(e); }
+    };
+    const med = d.querySelector('[data-med]');
+    med.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        ok(await sb.from('medailles').upsert({ profil_id: id, code: med.elements.code.value, annee: Number(med.elements.annee.value) }, { onConflict: 'profil_id,code' }));
+        toast('Distinction enregistrée.'); vueBureau();
+      } catch (e) { erreur(e); }
+    };
+    d.querySelectorAll('[data-retirer-med]').forEach((b) => b.onclick = async () => {
+      if (!confirm('Retirer cette distinction ?')) return;
+      try { ok(await sb.from('medailles').delete().eq('id', b.dataset.retirerMed)); vueBureau(); } catch (e) { erreur(e); }
+    });
+  });
 }
 
 // ---- matériel et prêts

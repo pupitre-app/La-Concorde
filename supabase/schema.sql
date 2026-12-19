@@ -65,7 +65,7 @@ alter table public.profils add column if not exists fonction text not null defau
 alter table public.profils add column if not exists droits text[] not null default '{}';
 alter table public.profils drop constraint if exists profils_droits_check;
 alter table public.profils add constraint profils_droits_check
-  check (droits <@ array['membres', 'agenda', 'partitions', 'programmes', 'infos', 'presences', 'materiel']::text[]);
+  check (droits <@ array['membres', 'agenda', 'partitions', 'programmes', 'infos', 'presences', 'materiel', 'medailles']::text[]);
 
 -- Agenda : répétitions, répétitions de pupitre, générales et sorties.
 -- L'harmonie est convoquée à chaque répétition ; les instruments d'ordonnance s'y ajoutent
@@ -123,6 +123,22 @@ create table if not exists public.prets (
   remarques    text not null default ''
 );
 create unique index if not exists un_seul_pret_en_cours on public.prets (materiel_id) where fin is null;
+
+-- Médailles : ancienneté de chaque musicien et distinctions déjà reçues.
+create table if not exists public.anciennete (
+  profil_id        uuid primary key references public.profils on delete cascade,
+  debut            date,
+  annees_retirees  int not null default 0 check (annees_retirees >= 0),
+  remarques        text not null default ''
+);
+
+create table if not exists public.medailles (
+  id         uuid primary key default gen_random_uuid(),
+  profil_id  uuid not null references public.profils on delete cascade,
+  code       text not null,
+  annee      int not null check (annee between 1900 and 2200),
+  unique (profil_id, code)
+);
 
 -- ---------- Création automatique de la demande à la première connexion ----------
 
@@ -205,6 +221,18 @@ alter table public.reponses   enable row level security;
 alter table public.presences  enable row level security;
 alter table public.materiel   enable row level security;
 alter table public.prets      enable row level security;
+alter table public.anciennete enable row level security;
+alter table public.medailles  enable row level security;
+
+-- Médailles : suivies par qui a le droit ; chacun voit les siennes.
+drop policy if exists "anciennete lire"   on public.anciennete;
+drop policy if exists "anciennete bureau" on public.anciennete;
+create policy "anciennete lire"   on public.anciennete for select to authenticated using (profil_id = auth.uid() or public.a_droit('medailles'));
+create policy "anciennete bureau" on public.anciennete for all    to authenticated using (public.a_droit('medailles')) with check (public.a_droit('medailles'));
+drop policy if exists "medailles lire"   on public.medailles;
+drop policy if exists "medailles bureau" on public.medailles;
+create policy "medailles lire"   on public.medailles for select to authenticated using (profil_id = auth.uid() or public.a_droit('medailles'));
+create policy "medailles bureau" on public.medailles for all    to authenticated using (public.a_droit('medailles')) with check (public.a_droit('medailles'));
 
 -- Réponses : chacun répond pour lui-même ; le bureau (agenda ou présences) voit tout.
 drop policy if exists "reponses lire"     on public.reponses;
@@ -247,7 +275,8 @@ drop policy if exists "profils lire"      on public.profils;
 drop policy if exists "profils modifier"  on public.profils;
 drop policy if exists "profils supprimer" on public.profils;
 create policy "profils lire"      on public.profils for select to authenticated using (
-  id = auth.uid() or public.a_droit('membres') or public.a_droit('agenda') or public.a_droit('presences') or public.a_droit('materiel')
+  id = auth.uid() or public.a_droit('membres') or public.a_droit('agenda') or public.a_droit('presences')
+  or public.a_droit('materiel') or public.a_droit('medailles')
 );
 create policy "profils modifier"  on public.profils for update to authenticated using (public.a_droit('membres')) with check (public.a_droit('membres'));
 create policy "profils supprimer" on public.profils for delete to authenticated using (public.est_bureau());
