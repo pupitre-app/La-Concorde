@@ -107,12 +107,31 @@ ol.morceaux { margin: 0; padding-left: 22px; display: flex; flex-direction: colu
 .badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--brass); color: var(--navy); font-size: 12px; font-weight: 600; margin-left: 6px; }
 form.stack, .stack { display: flex; flex-direction: column; gap: 12px; }
 label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
-input[type="text"], input[type="number"], input[type="file"], select, textarea { width: 100%; min-height: 44px; border-radius: 12px; border: 1px solid rgba(15,27,45,.25); background: var(--white); padding: 10px 12px; font-size: 15px; font-weight: 400; color: var(--ink); }
+input[type="text"], input[type="number"], input[type="date"], input[type="file"], select, textarea { width: 100%; min-height: 44px; border-radius: 12px; border: 1px solid rgba(15,27,45,.25); background: var(--white); padding: 10px 12px; font-size: 15px; font-weight: 400; color: var(--ink); }
 textarea { min-height: 140px; resize: vertical; line-height: 1.45; }
 .checks { display: flex; flex-wrap: wrap; gap: 8px; }
 .check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(15,27,45,.2); background: var(--white); font-size: 14px; }
 .check input { width: 18px; height: 18px; accent-color: var(--navy); }
 .hint { font-size: 13px; color: var(--muted); line-height: 1.45; margin: 0; }
+
+/* ---------- Agenda ---------- */
+.seance-date { font-size: 13px; font-weight: 600; color: var(--brass-dark); }
+.seance-date::first-letter, .prochaine-date::first-letter { text-transform: uppercase; }
+.seance.plein { background: var(--navy); color: var(--cream); }
+.seance.plein .meta { color: var(--muted-dark); }
+.seance.plein .seance-date { color: var(--brass-light); }
+.seance.generale.plein { background: var(--navy-2); }
+.seance.pas-pour-moi { opacity: .6; }
+.statut { flex: none; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px; }
+.statut.oui { background: var(--brass); color: var(--navy); }
+.statut.non { background: rgba(15,27,45,.08); color: var(--muted); }
+.seance.plein .statut.non { background: rgba(244,241,234,.12); color: var(--muted-dark); }
+.prochaine { display: flex; gap: 12px; align-items: flex-start; background: var(--navy); color: var(--cream); border-radius: var(--radius); padding: 14px 16px; text-decoration: none; }
+.prochaine > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.prochaine strong { font-size: 16px; }
+.prochaine span span:last-child { font-size: 13px; color: var(--muted-dark); }
+details.card > summary { cursor: pointer; font-weight: 600; font-size: 14px; min-height: 28px; list-style-position: inside; }
+details.card > form.card { box-shadow: none; padding: 12px 0 0; }
 
 .toast { position: fixed; left: 50%; bottom: calc(20px + var(--safe-bottom)); transform: translateX(-50%); background: var(--navy); color: var(--cream); padding: 12px 18px; border-radius: 12px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.25); z-index: 50; max-width: calc(100% - 32px); }
 

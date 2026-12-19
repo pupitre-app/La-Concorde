@@ -86,7 +86,16 @@ const etat = {
   attente: null,
 };
 const estValide = () => etat.profil?.statut === 'valide';
-const estBureau = () => estValide() && etat.profil?.role === 'bureau';
+const estBureau = () => estValide() && etat.profil?.role === 'bureau'; // administrateur : tous les droits
+const DROITS = {
+  membres: 'Valider les demandes et gérer les musiciens',
+  agenda: "Gérer l'agenda",
+  partitions: 'Déposer les partitions, gérer pupitres et carnets',
+  programmes: 'Écrire les programmes',
+  infos: 'Écrire les infos pratiques',
+};
+const aDroit = (d) => estBureau() || (estValide() && (etat.profil?.droits || []).includes(d));
+const accesBureau = () => estBureau() || (estValide() && (etat.profil?.droits || []).length > 0);
 const nomPupitre = (id) => etat.pupitres.find((p) => p.id === id)?.nom ?? 'Pupitre retiré';
 const nomCarnet = (id) => etat.carnets.find((c) => c.id === id)?.nom ?? 'Hors carnet';
 const mesPupitres = () => (etat.profil?.pupitres || []).filter((id) => etat.pupitres.some((p) => p.id === id));
@@ -218,12 +227,13 @@ function vueAccueil() {
     </div>
     <div class="sheet"><div class="sheet-inner">
       <div class="hello"><strong>Bonjour ${esc(prenom)}</strong><span class="chip">${esc(pupitres)}</span></div>
+      <a class="prochaine" id="prochaine" href="#/agenda" hidden></a>
       <nav class="tiles" aria-label="Menu">
         ${tuile('#/agenda', 'agenda', 'Agenda', 'Répétitions et sorties')}
         ${tuile('#/partitions', 'partitions', 'Partitions', 'Mes carnets à imprimer')}
         ${tuile('#/programmes', 'programmes', 'Programmes', 'Ordre des morceaux')}
         ${tuile('#/infos', 'infos', 'Infos pratiques', 'Tenues, lieux, contacts')}
-        ${estBureau() ? `<a class="tile wide" href="#/bureau">${icone('bureau', 26, '#E2C277')}<span><span class="tile-title">Espace bureau</span><span class="tile-sub" id="sous-bureau">Demandes, musiciens, partitions</span></span></a>` : ''}
+        ${accesBureau() ? `<a class="tile wide" href="#/bureau">${icone('bureau', 26, '#E2C277')}<span><span class="tile-title">Espace bureau</span><span class="tile-sub" id="sous-bureau">Gestion de l'appli</span></span></a>` : ''}
       </nav>
       ${social ? `<div class="stack"><div class="section-title">Suivez-nous</div><div class="social">${social}</div></div>` : ''}
     </div></div>
@@ -234,7 +244,18 @@ function vueAccueil() {
   img.onload = () => { const h = document.getElementById('hero'); if (h) h.style.backgroundImage = `url("${ASSO.photo}")`; };
   img.src = ASSO.photo;
 
-  if (estBureau()) {
+  // Prochaine date qui concerne ce musicien, mise en avant en haut de l'accueil.
+  chargerSeances().then((liste) => {
+    const s = liste.find((x) => concerne(x));
+    const el = document.getElementById('prochaine');
+    if (!s || !el) return;
+    const ordonnance = (etat.profil.famille === 'ordonnance' || etat.profil.famille === 'les_deux') && s.type === 'repetition' && s.ordonnance;
+    el.innerHTML = `${icone('agenda', 22, '#E2C277')}<span><span class="eyebrow">${ordonnance ? "Instruments d'ordonnance : vous êtes attendus" : 'Votre prochaine date'}</span>
+      <strong>${esc(s.titre || TYPES[s.type])}</strong><span>${esc(dateLongue(s.jour))}${s.heure ? ' · ' + esc(s.heure) : ''}${s.lieu ? ' · ' + esc(s.lieu) : ''}</span></span>`;
+    el.hidden = false;
+  }).catch(() => {});
+
+  if (aDroit('membres')) {
     sb.from('profils').select('id', { count: 'exact', head: true }).eq('statut', 'en_attente').then(({ count }) => {
       const el = document.getElementById('sous-bureau');
       if (el && count) el.innerHTML = `${count} demande${count > 1 ? 's' : ''} en attente<span class="badge">${count}</span>`;
@@ -243,12 +264,73 @@ function vueAccueil() {
 }
 
 // ---------------------------------------------------------------- agenda
-function vueAgenda() {
-  const contenu = ASSO.agendaEmbed
-    ? `<iframe class="agenda-frame" src="${esc(ASSO.agendaEmbed)}" title="Agenda de La Concorde" loading="lazy"></iframe>
-       <a class="btn btn-ghost" href="${esc(ASSO.agendaEmbed.replace('/embed?', '/r?'))}" target="_blank" rel="noopener">Ouvrir dans Google Agenda ${icone('externe', 14)}</a>`
-    : `<div class="empty">L'agenda n'est pas encore relié à l'appli.<br>Le bureau doit renseigner le lien du Google Agenda partagé.</div>`;
-  app.innerHTML = page('Agenda', contenu);
+const TYPES = {
+  repetition: 'Répétition',
+  pupitre: 'Répétition de pupitre',
+  generale: 'Générale',
+  sortie: 'Sortie',
+};
+const FAMILLES = { harmonie: 'Harmonie', ordonnance: "Instruments d'ordonnance", les_deux: "Harmonie et instruments d'ordonnance" };
+const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
+const dateLongue = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const moisAnnee = (jour) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+
+// Qui est convoqué : l'harmonie à chaque répétition, les instruments d'ordonnance quand ils sont
+// ajoutés, tout le monde pour une générale ou une sortie, les pupitres cochés pour une répétition de pupitre.
+function convocation(s) {
+  if (s.type === 'generale' || s.type === 'sortie') return 'Tout le monde';
+  if (s.type === 'pupitre') return `Pupitres : ${(s.pupitres || []).map(nomPupitre).join(', ') || 'à préciser'}`;
+  return s.ordonnance ? "Harmonie + instruments d'ordonnance" : 'Harmonie';
+}
+
+function concerne(s, profil = etat.profil) {
+  const famille = profil.famille || 'harmonie';
+  if (s.type === 'generale' || s.type === 'sortie') return true;
+  if (s.type === 'pupitre') return (s.pupitres || []).some((id) => (profil.pupitres || []).includes(id));
+  if (famille === 'ordonnance') return !!s.ordonnance;
+  return true;
+}
+
+async function chargerSeances() {
+  const liste = ok(await sb.from('seances').select('*').gte('jour', aujourdhui()).order('jour'));
+  return liste.sort((x, y) => x.jour.localeCompare(y.jour) || String(x.heure).localeCompare(String(y.heure)));
+}
+
+function carteSeance(s, { bureau = false } = {}) {
+  const pourMoi = concerne(s);
+  const morceaux = (s.morceaux || []).filter(Boolean);
+  const plein = s.type === 'sortie' || s.type === 'generale';
+  return `<div class="card seance ${esc(s.type)}${plein ? ' plein' : ''}${!pourMoi && !bureau ? ' pas-pour-moi' : ''}">
+    <div class="row">
+      <div class="row-main">
+        <div class="seance-date">${esc(dateLongue(s.jour))}${s.heure ? ' · ' + esc(s.heure) : ''}</div>
+        <h2>${esc(s.titre || TYPES[s.type])}</h2>
+      </div>
+      ${bureau ? '' : `<span class="statut ${pourMoi ? 'oui' : 'non'}">${pourMoi ? 'Vous êtes attendu' : 'Pas convoqué'}</span>`}
+    </div>
+    <div class="meta">${esc(s.titre ? TYPES[s.type] + ' · ' : '')}${esc(convocation(s))}</div>
+    ${s.lieu ? `<div class="meta">Lieu : ${esc(s.lieu)}</div>` : ''}
+    ${s.tenue ? `<div class="meta">Tenue : ${esc(s.tenue)}</div>` : ''}
+    ${morceaux.length ? `<div class="meta">Au programme :</div><ol class="morceaux">${morceaux.map((m) => `<li>${esc(m)}</li>`).join('')}</ol>` : ''}
+    ${s.remarques ? `<div class="prose meta">${esc(s.remarques)}</div>` : ''}
+  </div>`;
+}
+
+async function vueAgenda() {
+  app.innerHTML = page('Agenda', '<div class="empty">Chargement…</div>');
+  let liste = [];
+  try { liste = await chargerSeances(); } catch (e) { erreur(e); }
+  let mois = '';
+  const blocs = liste.map((s) => {
+    const m = moisAnnee(s.jour);
+    const titre = m !== mois ? `<div class="section-title">${esc(m)}</div>` : '';
+    mois = m;
+    return titre + carteSeance(s);
+  }).join('');
+  const google = ASSO.agendaEmbed
+    ? `<a class="btn btn-ghost" href="${esc(ASSO.agendaEmbed.replace('/embed?', '/r?'))}" target="_blank" rel="noopener">Ouvrir aussi le Google Agenda ${icone('externe', 14)}</a>`
+    : '';
+  app.querySelector('.content').innerHTML = (blocs || '<div class="empty">Aucune date à venir pour l\'instant.</div>') + google;
 }
 
 // ---------------------------------------------------------------- partitions
@@ -360,7 +442,9 @@ function vueCompte() {
     <h2>${esc(p.nom)}</h2>
     <div class="meta">${esc(p.email)}</div>
     <div class="meta">Pupitre : ${esc(mesPupitres().map(nomPupitre).join(', ') || 'aucun')}</div>
-    ${estBureau() ? '<div class="meta">Membre du bureau</div>' : ''}
+    <div class="meta">${esc(FAMILLES[p.famille || 'harmonie'])}</div>
+    ${p.fonction ? `<div class="meta">${esc(p.fonction)}</div>` : ''}
+    ${estBureau() ? '<div class="meta">Administrateur de l\'appli</div>' : (p.droits || []).length ? `<div class="meta">Droits : ${esc(p.droits.map((d) => DROITS[d]).join(', '))}</div>` : ''}
   </div>
   <button class="btn btn-ghost" id="btn-sortir">Se déconnecter</button>`);
   document.getElementById('btn-sortir').onclick = deconnexion;
@@ -368,14 +452,17 @@ function vueCompte() {
 
 // ================================================================ ESPACE BUREAU
 const ONGLETS = [
-  ['demandes', 'Demandes'], ['musiciens', 'Musiciens'], ['partitions', 'Partitions'],
-  ['programmes', 'Programmes'], ['infos', 'Infos pratiques'], ['pupitres', 'Pupitres et carnets'],
+  ['demandes', 'Demandes', 'membres'], ['agenda', 'Agenda', 'agenda'], ['musiciens', 'Musiciens', 'membres'],
+  ['partitions', 'Partitions', 'partitions'], ['programmes', 'Programmes', 'programmes'],
+  ['infos', 'Infos pratiques', 'infos'], ['pupitres', 'Pupitres et carnets', 'partitions'],
 ];
 
 function cochesPupitres(nom, choisis = []) {
   if (!etat.pupitres.length) return '<p class="hint">Créez d\'abord les pupitres (onglet « Pupitres et carnets »).</p>';
   return `<div class="checks">${etat.pupitres.map((p) => `<label class="check"><input type="checkbox" name="${nom}" value="${esc(p.id)}" ${choisis.includes(p.id) ? 'checked' : ''}>${esc(p.nom)}</label>`).join('')}</div>`;
 }
+const choixFamille = (actuelle = 'harmonie') =>
+  `<label class="field">Famille<select name="famille">${Object.entries(FAMILLES).map(([k, v]) => `<option value="${k}" ${k === actuelle ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`;
 const cochesValeurs = (racine, nom) => [...racine.querySelectorAll(`input[name="${nom}"]:checked`)].map((i) => i.value);
 
 async function majProfil(id, champs) {
@@ -385,15 +472,17 @@ async function majProfil(id, champs) {
 }
 
 async function vueBureau() {
-  if (!estBureau()) { location.hash = ''; return; }
+  if (!accesBureau()) { location.hash = ''; return; }
+  const onglets = ONGLETS.filter(([, , droit]) => aDroit(droit));
+  if (!onglets.some(([id]) => id === etat.ongletBureau)) etat.ongletBureau = onglets[0][0];
   app.innerHTML = page('Espace bureau', `
-    <div class="tabs" role="tablist">${ONGLETS.map(([id, nom]) => `<button class="tab" role="tab" data-onglet="${id}" aria-selected="${etat.ongletBureau === id}">${nom}</button>`).join('')}</div>
+    <div class="tabs" role="tablist">${onglets.map(([id, nom]) => `<button class="tab" role="tab" data-onglet="${id}" aria-selected="${etat.ongletBureau === id}">${nom}</button>`).join('')}</div>
     <div id="bureau" class="stack"><div class="empty">Chargement…</div></div>`);
   app.querySelectorAll('[data-onglet]').forEach((b) => b.onclick = () => { etat.ongletBureau = b.dataset.onglet; vueBureau(); });
   const zone = document.getElementById('bureau');
   try {
     await chargerReferentiels();
-    await ({ demandes: bDemandes, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
+    await ({ demandes: bDemandes, agenda: bAgenda, musiciens: bMusiciens, partitions: bPartitions, programmes: bProgrammes, infos: bInfos, pupitres: bPupitres })[etat.ongletBureau](zone);
   } catch (e) { erreur(e); zone.innerHTML = '<div class="empty">Impossible de charger cette partie.</div>'; }
 }
 
@@ -405,6 +494,8 @@ async function bDemandes(zone) {
     <div><h3>${esc(u.nom)}</h3><div class="meta">${esc(u.email)}</div></div>
     <div class="section-title" style="margin:0">Pupitre(s)</div>
     ${cochesPupitres('pupitre')}
+    ${choixFamille()}
+    <label class="field">Fonction dans l'association (facultatif)<input type="text" name="fonction" placeholder="ex. Trésorier adjoint"></label>
     <div class="btns"><button class="btn btn-primary" type="submit">Valider l'accès</button><button class="btn btn-danger" type="button" data-refuser>Refuser</button></div>
   </form>`).join('');
   zone.querySelectorAll('form').forEach((f) => {
@@ -412,11 +503,64 @@ async function bDemandes(zone) {
       ev.preventDefault();
       const pupitres = cochesValeurs(f, 'pupitre');
       if (!pupitres.length) return toast('Choisissez au moins un pupitre.');
-      try { await majProfil(f.dataset.id, { statut: 'valide', pupitres }); toast('Accès validé.'); vueBureau(); } catch (e) { erreur(e); }
+      try { await majProfil(f.dataset.id, { statut: 'valide', pupitres, famille: f.elements.famille.value, fonction: f.elements.fonction.value.trim() }); toast('Accès validé.'); vueBureau(); } catch (e) { erreur(e); }
     };
     f.querySelector('[data-refuser]').onclick = async () => {
       if (!confirm('Refuser cette demande ?')) return;
       try { await majProfil(f.dataset.id, { statut: 'refuse' }); toast('Demande refusée.'); vueBureau(); } catch (e) { erreur(e); }
+    };
+  });
+}
+
+// ---- agenda
+async function bAgenda(zone) {
+  const liste = await chargerSeances();
+  const options = Object.entries(TYPES).map(([k, v]) => [k, v]);
+  const formulaire = (s = {}) => `<form class="card stack" data-id="${esc(s.id || '')}">
+    <h2>${s.id ? 'Modifier' : 'Nouvelle date'}</h2>
+    <label class="field">Type<select name="type">${options.map(([k, v]) => `<option value="${k}" ${k === (s.type || 'repetition') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="field">Intitulé (facultatif, ex. « Exercice de défilé », « Concert de printemps »)<input type="text" name="titre" value="${esc(s.titre || '')}"></label>
+    <div class="row" style="align-items:flex-end">
+      <label class="field" style="flex:1;min-width:150px">Date<input type="date" name="jour" required value="${esc(s.jour || '')}"></label>
+      <label class="field" style="flex:1;min-width:120px">Heure<input type="text" name="heure" placeholder="ex. 20h30" value="${esc(s.heure || '')}"></label>
+    </div>
+    <label class="field">Lieu<input type="text" name="lieu" value="${esc(s.lieu || '')}"></label>
+    <div data-pour="repetition"><label class="check"><input type="checkbox" name="ordonnance" ${s.ordonnance ? 'checked' : ''}>Instruments d'ordonnance attendus</label>
+      <p class="hint" style="margin-top:6px">L'harmonie est toujours convoquée. Cochez quand les instruments d'ordonnance doivent venir aussi.</p></div>
+    <div data-pour="pupitre"><div class="section-title" style="margin:0 0 8px">Pupitres convoqués</div>${cochesPupitres('pupitre', s.pupitres || [])}</div>
+    <label class="field">Morceaux travaillés ou joués (un par ligne)<textarea name="morceaux" style="min-height:100px">${esc((s.morceaux || []).join('\n'))}</textarea></label>
+    <label class="field">Tenue<input type="text" name="tenue" value="${esc(s.tenue || '')}"></label>
+    <label class="field">Remarques<textarea name="remarques" style="min-height:70px">${esc(s.remarques || '')}</textarea></label>
+    <div class="btns"><button class="btn btn-primary" type="submit">Enregistrer</button>${s.id ? '<button class="btn btn-danger" type="button" data-suppr>Supprimer</button>' : ''}</div>
+  </form>`;
+  zone.innerHTML = formulaire() + (liste.length ? `<div class="section-title">Dates à venir</div>` + liste.map((s) => `
+    <div class="stack">${carteSeance(s, { bureau: true })}<details class="card"><summary>Modifier cette date</summary>${formulaire(s)}</details></div>`).join('') : '');
+
+  zone.querySelectorAll('form').forEach((f) => {
+    const el = f.elements;
+    const montrer = () => f.querySelectorAll('[data-pour]').forEach((d) => { d.hidden = d.dataset.pour !== el.type.value; });
+    el.type.onchange = montrer; montrer();
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const type = el.type.value;
+      const data = {
+        type, titre: el.titre.value.trim(), jour: el.jour.value, heure: el.heure.value.trim(), lieu: el.lieu.value.trim(),
+        morceaux: el.morceaux.value.split('\n').map((m) => m.trim()).filter(Boolean),
+        ordonnance: type === 'repetition' && el.ordonnance.checked,
+        pupitres: type === 'pupitre' ? cochesValeurs(f, 'pupitre') : [],
+        tenue: el.tenue.value.trim(), remarques: el.remarques.value.trim(),
+      };
+      if (type === 'pupitre' && !data.pupitres.length) return toast('Cochez au moins un pupitre.');
+      try {
+        if (f.dataset.id) ok(await sb.from('seances').update(data).eq('id', f.dataset.id));
+        else ok(await sb.from('seances').insert(data));
+        toast('Date enregistrée.'); vueBureau();
+      } catch (e) { erreur(e); }
+    };
+    const suppr = f.querySelector('[data-suppr]');
+    if (suppr) suppr.onclick = async () => {
+      if (!confirm('Supprimer cette date ?')) return;
+      try { ok(await sb.from('seances').delete().eq('id', f.dataset.id)); toast('Date supprimée.'); vueBureau(); } catch (e) { erreur(e); }
     };
   });
 }
@@ -426,30 +570,49 @@ async function bMusiciens(zone) {
   const tous = ok(await sb.from('profils').select('*').neq('statut', 'en_attente').order('nom'));
   if (!tous.length) { zone.innerHTML = '<div class="empty">Aucun musicien pour l\'instant.</div>'; return; }
   const moi = etat.user.id;
-  zone.innerHTML = `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.</p>` + tous.map((u) => `<form class="card stack" data-id="${esc(u.id)}">
+  const admin = estBureau();
+  const carte = (u) => {
+    const protege = u.role === 'bureau' && !admin; // seul un administrateur modifie un autre administrateur
+    if (protege) return `<div class="card"><h3>${esc(u.nom)}</h3><div class="meta">${esc(u.email)}</div>
+      ${u.fonction ? `<div class="meta">${esc(u.fonction)}</div>` : ''}<div class="meta">Administrateur de l'appli</div></div>`;
+    return `<form class="card stack" data-id="${esc(u.id)}">
     <div class="meta">${esc(u.email)}${u.statut === 'refuse' ? ' · <strong>accès désactivé</strong>' : ''}</div>
     <label class="field">Nom<input type="text" name="nom" value="${esc(u.nom)}" required></label>
+    <label class="field">Fonction dans l'association<input type="text" name="fonction" value="${esc(u.fonction || '')}" placeholder="ex. Président, Trésorier adjoint, Bibliothécaire"></label>
     ${cochesPupitres('pupitre', u.pupitres || [])}
-    <label class="check" style="align-self:flex-start"><input type="checkbox" name="bureau" ${u.role === 'bureau' ? 'checked' : ''} ${u.id === moi ? 'disabled' : ''}>Membre du bureau (gère l'appli)</label>
+    ${choixFamille(u.famille)}
+    ${admin ? `<div class="section-title" style="margin:0">Accès à l'espace bureau</div>
+      <label class="check" style="align-self:flex-start"><input type="checkbox" name="admin" ${u.role === 'bureau' ? 'checked' : ''} ${u.id === moi ? 'disabled' : ''}>Administrateur (tous les droits)</label>
+      <div class="checks" data-droits>${Object.entries(DROITS).map(([k, v]) => `<label class="check"><input type="checkbox" name="droit" value="${k}" ${(u.droits || []).includes(k) ? 'checked' : ''}>${v}</label>`).join('')}</div>` : ''}
     <div class="btns">
       <button class="btn btn-primary" type="submit">Enregistrer</button>
       ${u.id === moi ? '' : u.statut === 'refuse'
         ? '<button class="btn btn-ghost" type="button" data-reactiver>Réactiver l\'accès</button>'
         : '<button class="btn btn-danger" type="button" data-retirer>Retirer l\'accès</button>'}
     </div>
-  </form>`).join('');
+  </form>`;
+  };
+  zone.innerHTML = `<p class="hint">Le nom ci-dessous est celui imprimé en filigrane sur les partitions.${admin ? ' Un administrateur a tous les droits ; sinon, cochez seulement ce que la personne doit pouvoir gérer.' : ''}</p>` + tous.map(carte).join('');
   zone.querySelectorAll('form').forEach((f) => {
     const id = f.dataset.id;
+    const el = f.elements;
+    const caseAdmin = el.admin;
+    const majDroits = () => { const d = f.querySelector('[data-droits]'); if (d && caseAdmin) d.hidden = caseAdmin.checked; };
+    if (caseAdmin) { caseAdmin.onchange = majDroits; majDroits(); }
     f.onsubmit = async (ev) => {
       ev.preventDefault();
-      const maj = { nom: f.elements.nom.value.trim(), pupitres: cochesValeurs(f, 'pupitre') };
-      if (id !== moi) maj.role = f.elements.bureau.checked ? 'bureau' : 'musicien';
+      const maj = { nom: el.nom.value.trim(), fonction: el.fonction.value.trim(), pupitres: cochesValeurs(f, 'pupitre'), famille: el.famille.value };
+      if (admin && id !== moi) {
+        maj.role = caseAdmin.checked ? 'bureau' : 'musicien';
+        maj.droits = caseAdmin.checked ? [] : cochesValeurs(f, 'droit');
+      }
       try { await majProfil(id, maj); toast('Enregistré.'); } catch (e) { erreur(e); }
     };
     const retirer = f.querySelector('[data-retirer]');
     if (retirer) retirer.onclick = async () => {
       if (!confirm('Retirer l\'accès à ce compte ? Il ne verra plus aucune partition.')) return;
-      try { await majProfil(id, { statut: 'refuse', role: 'musicien' }); toast('Accès retiré.'); vueBureau(); } catch (e) { erreur(e); }
+      const champs = admin ? { statut: 'refuse', role: 'musicien', droits: [] } : { statut: 'refuse' };
+      try { await majProfil(id, champs); toast('Accès retiré.'); vueBureau(); } catch (e) { erreur(e); }
     };
     const reactiver = f.querySelector('[data-reactiver]');
     if (reactiver) reactiver.onclick = async () => {

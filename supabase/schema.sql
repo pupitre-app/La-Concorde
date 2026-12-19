@@ -54,6 +54,36 @@ create table if not exists public.infos (
   texte  text not null default ''
 );
 
+-- Famille de chaque musicien : harmonie, instruments d'ordonnance, ou les deux.
+alter table public.profils add column if not exists famille text not null default 'harmonie';
+alter table public.profils drop constraint if exists profils_famille_check;
+alter table public.profils add constraint profils_famille_check check (famille in ('harmonie', 'ordonnance', 'les_deux'));
+
+-- Fonction dans l'association (texte libre : Président, Trésorier adjoint, Bibliothécaire…)
+-- et droits partiels sur l'appli. Le rôle « bureau » donne tous les droits (administrateur).
+alter table public.profils add column if not exists fonction text not null default '';
+alter table public.profils add column if not exists droits text[] not null default '{}';
+alter table public.profils drop constraint if exists profils_droits_check;
+alter table public.profils add constraint profils_droits_check
+  check (droits <@ array['membres', 'agenda', 'partitions', 'programmes', 'infos']::text[]);
+
+-- Agenda : répétitions, répétitions de pupitre, générales et sorties.
+-- L'harmonie est convoquée à chaque répétition ; les instruments d'ordonnance s'y ajoutent
+-- quand « ordonnance » est coché ; une générale ou une sortie convoque tout le monde.
+create table if not exists public.seances (
+  id          uuid primary key default gen_random_uuid(),
+  type        text not null default 'repetition' check (type in ('repetition', 'pupitre', 'generale', 'sortie')),
+  titre       text not null default '',
+  jour        date not null,
+  heure       text not null default '',
+  lieu        text not null default '',
+  morceaux    text[] not null default '{}',
+  ordonnance  boolean not null default false,
+  pupitres    uuid[] not null default '{}',
+  tenue       text not null default '',
+  remarques   text not null default ''
+);
+
 -- ---------- Création automatique de la demande à la première connexion ----------
 
 create or replace function public.creer_profil()
@@ -91,6 +121,30 @@ returns uuid[] language sql stable security definer set search_path = public as 
   select coalesce((select pupitres from public.profils where id = auth.uid() and statut = 'valide'), '{}'::uuid[]);
 $$;
 
+-- Droit précis : un administrateur a tous les droits ; sinon il faut le droit coché.
+create or replace function public.a_droit(d text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.profils
+    where id = auth.uid() and statut = 'valide' and (role = 'bureau' or d = any (droits))
+  );
+$$;
+
+-- Seul un administrateur peut changer le rôle ou les droits de quelqu'un (y compris les siens).
+create or replace function public.proteger_droits()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.est_bureau()
+     and (new.role is distinct from old.role or new.droits is distinct from old.droits or old.role = 'bureau') then
+    raise exception 'Seul un administrateur peut modifier les rôles, les droits ou le compte d''un administrateur' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists proteger_droits on public.profils;
+create trigger proteger_droits before update on public.profils
+  for each row execute function public.proteger_droits();
+
 -- Appelée deux fois par jour par GitHub pour éviter la mise en pause du projet gratuit.
 create or replace function public.ping()
 returns int language sql stable security definer set search_path = public as $$
@@ -106,42 +160,48 @@ alter table public.carnets    enable row level security;
 alter table public.partitions enable row level security;
 alter table public.programmes enable row level security;
 alter table public.infos      enable row level security;
+alter table public.seances    enable row level security;
+
+drop policy if exists "seances lire"   on public.seances;
+drop policy if exists "seances bureau" on public.seances;
+create policy "seances lire"   on public.seances for select to authenticated using (public.est_valide());
+create policy "seances bureau" on public.seances for all    to authenticated using (public.a_droit('agenda')) with check (public.a_droit('agenda'));
 
 -- Profils : chacun voit le sien ; seul le bureau valide, attribue les pupitres et retire un accès.
 drop policy if exists "profils lire"      on public.profils;
 drop policy if exists "profils modifier"  on public.profils;
 drop policy if exists "profils supprimer" on public.profils;
-create policy "profils lire"      on public.profils for select to authenticated using (id = auth.uid() or public.est_bureau());
-create policy "profils modifier"  on public.profils for update to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "profils lire"      on public.profils for select to authenticated using (id = auth.uid() or public.a_droit('membres'));
+create policy "profils modifier"  on public.profils for update to authenticated using (public.a_droit('membres')) with check (public.a_droit('membres'));
 create policy "profils supprimer" on public.profils for delete to authenticated using (public.est_bureau());
 
 -- Pupitres et carnets : lisibles par les musiciens validés, modifiables par le bureau.
 drop policy if exists "pupitres lire"   on public.pupitres;
 drop policy if exists "pupitres bureau" on public.pupitres;
 create policy "pupitres lire"   on public.pupitres for select to authenticated using (public.est_valide());
-create policy "pupitres bureau" on public.pupitres for all    to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "pupitres bureau" on public.pupitres for all    to authenticated using (public.a_droit('partitions')) with check (public.a_droit('partitions'));
 
 drop policy if exists "carnets lire"   on public.carnets;
 drop policy if exists "carnets bureau" on public.carnets;
 create policy "carnets lire"   on public.carnets for select to authenticated using (public.est_valide());
-create policy "carnets bureau" on public.carnets for all    to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "carnets bureau" on public.carnets for all    to authenticated using (public.a_droit('partitions')) with check (public.a_droit('partitions'));
 
 -- Partitions : un musicien ne voit que celles de ses pupitres.
 drop policy if exists "partitions lire"   on public.partitions;
 drop policy if exists "partitions bureau" on public.partitions;
-create policy "partitions lire"   on public.partitions for select to authenticated using (public.est_bureau() or pupitre_id = any (public.mes_pupitres()));
-create policy "partitions bureau" on public.partitions for all    to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "partitions lire"   on public.partitions for select to authenticated using (public.a_droit('partitions') or pupitre_id = any (public.mes_pupitres()));
+create policy "partitions bureau" on public.partitions for all    to authenticated using (public.a_droit('partitions')) with check (public.a_droit('partitions'));
 
 -- Programmes : les musiciens validés voient ceux qui sont publiés.
 drop policy if exists "programmes lire"   on public.programmes;
 drop policy if exists "programmes bureau" on public.programmes;
-create policy "programmes lire"   on public.programmes for select to authenticated using (public.est_bureau() or (public.est_valide() and publie));
-create policy "programmes bureau" on public.programmes for all    to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "programmes lire"   on public.programmes for select to authenticated using (public.a_droit('programmes') or (public.est_valide() and publie));
+create policy "programmes bureau" on public.programmes for all    to authenticated using (public.a_droit('programmes')) with check (public.a_droit('programmes'));
 
 drop policy if exists "infos lire"   on public.infos;
 drop policy if exists "infos bureau" on public.infos;
 create policy "infos lire"   on public.infos for select to authenticated using (public.est_valide());
-create policy "infos bureau" on public.infos for all    to authenticated using (public.est_bureau()) with check (public.est_bureau());
+create policy "infos bureau" on public.infos for all    to authenticated using (public.a_droit('infos')) with check (public.a_droit('infos'));
 
 -- ---------- Stockage des PDF ----------
 -- Dossier privé « partitions », rangé par pupitre : partitions/<id du pupitre>/<fichier>.pdf
@@ -156,8 +216,8 @@ drop policy if exists "pdf modifier"  on storage.objects;
 drop policy if exists "pdf supprimer" on storage.objects;
 create policy "pdf lire" on storage.objects for select to authenticated using (
   bucket_id = 'partitions'
-  and (public.est_bureau() or (storage.foldername(name))[1] = any (public.mes_pupitres()::text[]))
+  and (public.a_droit('partitions') or (storage.foldername(name))[1] = any (public.mes_pupitres()::text[]))
 );
-create policy "pdf ajouter"   on storage.objects for insert to authenticated with check (bucket_id = 'partitions' and public.est_bureau());
-create policy "pdf modifier"  on storage.objects for update to authenticated using (bucket_id = 'partitions' and public.est_bureau());
-create policy "pdf supprimer" on storage.objects for delete to authenticated using (bucket_id = 'partitions' and public.est_bureau());
+create policy "pdf ajouter"   on storage.objects for insert to authenticated with check (bucket_id = 'partitions' and public.a_droit('partitions'));
+create policy "pdf modifier"  on storage.objects for update to authenticated using (bucket_id = 'partitions' and public.a_droit('partitions'));
+create policy "pdf supprimer" on storage.objects for delete to authenticated using (bucket_id = 'partitions' and public.a_droit('partitions'));

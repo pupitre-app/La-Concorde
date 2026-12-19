@@ -5,9 +5,14 @@ Appli web privée (installable sur le téléphone) pour les musiciens et bénév
 - **Connexion avec un compte Google**, puis **validation par le bureau** : tant qu'une demande n'est pas validée, on ne voit rien.
 - **Partitions par pupitre** : chaque musicien ne voit que les parties de son ou ses pupitres, classées par carnet (patriotique, animation, Noël…).
 - **Filigrane** : chaque partie ouverte ou téléchargée porte le nom du musicien en travers de la page, et une ligne « Exemplaire de … — usage interne — date » en bas.
-- **Agenda** : le Google Agenda partagé de La Concorde, intégré.
+- **Agenda** : répétitions, répétitions de pupitre, générales et sorties, avec les morceaux travaillés, le lieu et la tenue. Chaque musicien voit s'il est attendu :
+  - l'harmonie est convoquée à chaque répétition ;
+  - les instruments d'ordonnance s'y ajoutent quand la case « Instruments d'ordonnance attendus » est cochée (exercice de défilé, par exemple) ;
+  - une générale ou une sortie convoque tout le monde ; une répétition de pupitre, les pupitres cochés.
+  La prochaine date qui le concerne s'affiche en haut de l'accueil.
 - **Programmes** de concert avec l'ordre des morceaux, **infos pratiques**.
-- **Espace bureau** (réservé aux comptes « membre du bureau ») : valider les demandes, attribuer les pupitres, retirer un accès, déposer les PDF, écrire les programmes et les infos pratiques.
+- **Fonctions et droits** : chaque compte peut porter sa fonction (Président, Trésorier adjoint, Bibliothécaire…) et des droits choisis un par un : valider les demandes et gérer les musiciens, gérer l'agenda, déposer les partitions, écrire les programmes, écrire les infos pratiques. Un **administrateur** a tous les droits ; seul un administrateur peut donner ou retirer des droits.
+- **Espace bureau** : chacun n'y voit que les onglets correspondant à ses droits.
 - Liens vers Facebook et Instagram.
 
 L'appli est faite de fichiers simples (HTML, CSS, JavaScript), sans étape de compilation. Les comptes, la base de données et les PDF sont chez **Supabase** (offre gratuite, sans carte bancaire). Le site est servi par **Cloudflare Pages**, comme Daily Tone.
@@ -58,24 +63,27 @@ Il faut un « identifiant OAuth » Google, gratuit :
    update public.profils set statut = 'valide', role = 'bureau' where email = 'votre.adresse@gmail.com';
    ```
 
-3. Recharger l'appli : la tuile **Espace bureau** apparaît. Ensuite, tout se fait depuis l'appli, y compris nommer d'autres membres du bureau.
+3. Recharger l'appli : la tuile **Espace bureau** apparaît. Ensuite, tout se fait depuis l'appli, y compris donner des droits aux autres membres du bureau.
 
 ### 5. Premiers réglages dans l'Espace bureau
 
 1. Onglet **Pupitres et carnets** : créer les pupitres de l'orchestre et les carnets.
-2. Onglet **Partitions** : déposer les PDF, un fichier par pupitre.
-3. Onglets **Programmes** et **Infos pratiques** selon les besoins.
-4. Onglet **Demandes** : valider les musiciens au fur et à mesure qu'ils se connectent, en cochant leur pupitre.
+2. Onglet **Musiciens** : indiquer pour chacun sa famille (harmonie, instruments d'ordonnance, ou les deux), sa fonction, et ses droits éventuels.
+3. Onglet **Agenda** : saisir les prochaines dates.
+4. Onglet **Partitions** : déposer les PDF, un fichier par pupitre.
+5. Onglets **Programmes** et **Infos pratiques** selon les besoins.
+6. Onglet **Demandes** : valider les musiciens au fur et à mesure qu'ils se connectent, en cochant leur pupitre.
 
 ### 6. Réglages de l'association
 
-Dans **`js/config.js`** : adresses Facebook et Instagram, lien d'intégration du Google Agenda partagé. Déposer le logo et la photo dans `img/` (voir `img/LISEZMOI.txt`). Chaque modification poussée sur GitHub est remise en ligne automatiquement par Cloudflare.
+Dans **`js/config.js`** : adresses Facebook et Instagram, et, si l'association garde aussi un Google Agenda, son lien (un bouton « Ouvrir aussi le Google Agenda » apparaît alors sous l'agenda de l'appli). Déposer le logo et la photo dans `img/` (voir `img/LISEZMOI.txt`). Chaque modification poussée sur GitHub est remise en ligne automatiquement par Cloudflare.
 
 ---
 
 ## Sécurité
 
-- Toutes les règles d'accès sont appliquées **par la base de données** (fichier `supabase/schema.sql`), pas seulement par l'appli : un compte non validé ne lit rien, un musicien ne lit que les parties de ses pupitres, et seul le bureau peut modifier quoi que ce soit.
+- Toutes les règles d'accès sont appliquées **par la base de données** (fichier `supabase/schema.sql`), pas seulement par l'appli : un compte non validé ne lit rien, un musicien ne lit que les parties de ses pupitres, chacun ne peut modifier que ce que ses droits permettent, et personne d'autre qu'un administrateur ne peut changer les droits (ni les siens).
+- Après une mise à jour de l'appli qui touche la base, relancer `supabase/schema.sql` dans le SQL Editor : il se relance sans danger et ne supprime aucune donnée.
 - Les PDF sont dans un dossier **privé** : aucune adresse publique ne permet de les télécharger.
 
 ### Ce que le filigrane protège, et ce qu'il ne protège pas
